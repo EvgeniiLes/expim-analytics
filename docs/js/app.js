@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.6';
+const BUILD = '2026-12-18.7';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -272,16 +272,23 @@ async function act(btn) {
       const c = state.conns.find((x) => x.marketplace === 'wb' && (!cab || x.cabinetId === cab));
       if (!c) { toast('Нет подключения WB в выбранном кабинете: добавьте токен на вкладке «API»'); break; }
       const types = v.type === 'all' ? ['sales', 'logistics', 'ads'] : [v.type];
+      const NAME = { sales: 'Продажи', logistics: 'Логистика', ads: 'Реклама' };
       const out = [];
+      state.expLog = { at: new Date().toLocaleTimeString('ru-RU'), lines: [], busy: true }; render();
       for (const t of types) {
-        toast(t === 'sales' ? 'Запрашиваю продажи у WB…' : t === 'ads' ? 'Запрашиваю рекламу у WB (несколько запросов, до минуты)…' : 'Запрашиваю отчёт о реализации у WB…');
+        c.steps ||= {};
+        const s = (c.steps[t] ||= { tries: 0, nextAt: 0, rateUntil: 0 });
+        if (s.rateUntil > Date.now()) { out.push({ name: NAME[t], ok: false, text: `пауза после лимита WB до ${new Date(s.rateUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}: запрос не отправлялся, чтобы не продлевать ограничение` }); continue; }
         await connRun(c.id, t, { quiet: true, period: { from, to } });
         const r = state.live?.results?.[t];
-        out.push(`${{ sales: 'Продажи', logistics: 'Логистика', ads: 'Реклама' }[t]}: ${r ? (r.ok ? r.summary : `не загружено, ${r.summary}`) : 'нет ответа'}`);
+        if (r?.status === 429) { s.tries++; s.rateUntil = s.nextAt = Date.now() + (t === 'sales' ? 15 : 5) * 60e3 * Math.min(s.tries, 4); }
+        else if (r?.ok) { s.tries = 0; s.rateUntil = 0; }
+        out.push({ name: NAME[t], ok: !!r?.ok, text: r ? (r.ok ? r.summary : `${r.status === 429 ? 'WB ограничил частоту запросов (429). Повторите позже.' : r.summary}`) : 'нет ответа' });
         if (t === 'sales' && r?.ok) { store.refreshStartLots(); store.applyAllocations(); }
       }
-      afterDataChange();
-      toast(out.join('. ').slice(0, 420));
+      state.expLog = { at: new Date().toLocaleTimeString('ru-RU'), lines: out, busy: false };
+      saveConns(); afterDataChange();
+      toast(out.every((x) => x.ok) ? 'Всё загружено, итог под кнопками' : 'Загрузка завершена, часть данных не пришла: причина под кнопками');
       break;
     }
     case 'alloc-del': store.saveAllocations(store.allocations().filter((a) => a.id !== v.id)); afterDataChange(); toast('Распределение удалено'); break;

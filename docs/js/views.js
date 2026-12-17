@@ -265,6 +265,7 @@ function allocCard(store, state, crows) {
       <button data-act="api-exp" data-type="all">Загрузить всё за период</button>
       <button class="ghost" data-act="api-exp" data-type="logistics">Логистика из отчёта о реализации</button>
       <button class="ghost" data-act="api-exp" data-type="ads">Реклама из рекламного кабинета</button></div>
+    ${state.expLog ? `<div class="exp-log">${state.expLog.busy ? '<b>Загружаю…</b> (реклама за длинный период идёт дольше, WB пускает 1–3 запроса в минуту)' : `<b>Итог в ${esc(state.expLog.at)}:</b>`}<ul>${state.expLog.lines.map((l) => `<li class="${l.ok ? 'pos' : 'neg'}"><b>${esc(l.name)}</b>: ${esc(l.text)}</li>`).join('')}</ul></div>` : ''}
     <p class="muted" style="margin:6px 0 10px">«Загрузить всё» по очереди берёт продажи, логистику и рекламу (разные серверы WB, у каждого свой лимит, одним запросом их получить нельзя). Загрузка заменяет прежние данные из API только внутри выбранных дат. Отчёт о реализации у WB ограничен одним запросом в минуту, рекламу для длинных периодов страница запрашивает окнами по 31 день с паузами.</p>
     <form class="f" id="f-alloc"><div class="row">
       <label>Что распределяем<select name="type"><option value="ads">Реклама</option><option value="logistics">Логистика</option></select></label>
