@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.17';
+const BUILD = '2026-12-17.18';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -672,6 +672,38 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
       return;
     }
     L.results.sales = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ' Для продаж нужна категория токена «Статистика».' : ''), raw: raw(r.data ?? r.error) };
+  } else if (what === 'logistics' || what === 'ads') {
+    const label = what === 'ads' ? 'реклама' : 'логистика';
+    if (!c.report?.map?.sales?.ok) { L.results[what] = { ok: false, status: 0, summary: 'ждёт загрузки продаж: расходы раскладываются на продажи', raw: '' }; saveConns(); return; }
+    const today = new Date().toISOString().slice(0, 10), days = +(c.days || 90), from = addDays(today, -days + 1);
+    const need = what === 'ads' ? 'Продвижение' : 'Статистика';
+    const fail = (r) => { L.results[what] = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ` Нужна категория токена «${need}».` : ''), raw: raw(r.data ?? r.error) }; };
+    let byNm = {}, rows = 0;
+    if (what === 'logistics') {
+      const r = await live.wbRealization(c.token, { dateFrom: from, dateTo: today });
+      if (!r.ok) { fail(r); saveConns(); return; }
+      byNm = r.logByNm; rows = r.items.length;
+    } else {
+      const camps = await live.wbAdCampaigns(c.token);
+      if (!camps.ok) { fail(camps); saveConns(); return; }
+      rows = camps.ids.length;
+      const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+      let first = true;
+      // WB отдаёт статистику рекламы окнами до 31 дня и до 50 кампаний за запрос
+      for (let w = 0; w < days; w += 31) {
+        const wFrom = addDays(today, -Math.min(days - 1, w + 30)), wTo = addDays(today, -w);
+        for (let i = 0; i < camps.ids.length; i += 50) {
+          if (!first) { lockTake(); await sleep(22000); }
+          first = false;
+          const r = await live.wbAdSpend(c.token, { ids: camps.ids.slice(i, i + 50), from: wFrom, to: wTo });
+          if (!r.ok) { fail(r); saveConns(); return; }
+          for (const [nm, s] of Object.entries(r.byNm)) byNm[nm] = (byNm[nm] ?? 0) + s;
+        }
+      }
+    }
+    const res = applyApiAllocation(c, what, byNm, from, today);
+    L.results[what] = { ok: true, status: 200, summary: `${what === 'ads' ? `кампаний: ${rows}` : `строк отчёта: ${rows}`}, ${label} ${money(res.total)} разложена на ${res.sales} продаж по ${res.products} товарам${res.skipped ? `, без товара или продаж в кабинете: ${res.skipped}` : ''}`, raw: raw(Object.entries(byNm).slice(0, 5)) };
+    afterDataChange();
   } else if (what === 'claims') {
     const r = await live.wbClaims(c.token);
     L.results.claims = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `заявок на возврат: ${r.items.length}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 2) : r.data ?? r.error) };
@@ -680,6 +712,24 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
   if (quiet) return;
   render(); toast('Готово');
   document.querySelector('#live-results')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+// Реклама и логистика из API раскладываются на продажи по артикулу: те же распределения, что и вручную, только с пометкой «API».
+function applyApiAllocation(c, type, byNm, from, to) {
+  const mid = store.ensureMarketplace('wb', mpName('WB', c.cabinetId), c.cabinetId);
+  const tag = `${type}:${c.id}`;
+  const list = store.allocations().filter((a) => a.api !== tag);
+  let products = 0, skipped = 0, sales = 0, total = 0;
+  for (const [nm, raw] of Object.entries(byNm)) {
+    const l = store.one('SELECT product_id FROM listings WHERE marketplace_id = :m AND external_id = :e', { m: mid, e: String(nm) });
+    const amount = Math.round(raw * 100) / 100;
+    const a = { id: `api-${type}-${c.id}-${nm}`, api: tag, type, productIds: l ? [l.product_id] : [], from, to, amount, basis: type === 'ads' ? 'revenue' : 'units', cabinetId: c.cabinetId, note: 'API WB' };
+    const n = l ? store.allocShares(a).length : 0;
+    if (!n) { skipped++; continue; }
+    list.push(a); products++; sales += n; total += amount;
+  }
+  store.saveAllocations(list); persist();
+  return { products, skipped, sales, total };
 }
 
 const mpName = (label, cabinetId) => (cabinetId === 1 ? label : `${label} · ${store.cabinets().find((c) => c.id === cabinetId)?.name ?? cabinetId}`);
@@ -731,6 +781,8 @@ const WB_STEPS = [
   { name: 'cards', every: 15 * 60e3, run: 'catalog', part: 'cards' },
   { name: 'sales', every: 15 * 60e3, run: 'sales' },
   { name: 'feedbacks', every: 10 * 60e3, run: 'feedbacks' },
+  { name: 'logistics', every: 6 * 3600e3, run: 'logistics' },
+  { name: 'ads', every: 6 * 3600e3, run: 'ads' },
   { name: 'tariffs', every: 24 * 3600e3, run: 'catalog', part: 'tariffs' },
 ];
 const OZON_STEPS = [{ name: 'products', every: 15 * 60e3, run: 'catalog' }];

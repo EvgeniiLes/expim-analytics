@@ -48,7 +48,7 @@ function stepView(r, s, now) {
   const auth = r.status === 401 || /^401/.test(r.text ?? '');
   if (r.ok) return { icon: '✓', cls: 'pos', text: r.text };
   if (rate) return { icon: '⏳', cls: 'warn', text: `WB ограничил частоту запросов. ${s?.nextAt > now ? `Повтор в ${hhmm(s.nextAt)}, приложение сделает его само.` : 'Скоро повторим.'}` };
-  if (auth) return { icon: '✕', cls: 'neg', text: 'Токен не принят площадкой: проверьте токен и его права (только чтение).' };
+  if (auth) return { icon: '✕', cls: 'neg', text: 'Токен не принят или у него нет нужной категории (Статистика, Продвижение, Контент, Отзывы): проверьте токен в кабинете WB.' };
   return { icon: '✕', cls: 'neg', text: `Не удалось загрузить${s?.nextAt > now ? `, повтор в ${hhmm(s.nextAt)}` : ''}.` };
 }
 // Состояние загрузки из API у выбранного кабинета: что пришло и что нет.
@@ -60,7 +60,7 @@ function cabinetStatus(store, state) {
   const conns = state.conns.filter((c) => (!cab || c.cabinetId === cab) && names.has(c.cabinetId));
   if (!conns.length) return `<div class="banner">Кабинет «${esc(names.get(cab) ?? '')}» без подключений: данных нет. <button class="ghost" data-goto="api">Добавить подключение</button></div>`;
   return conns.map((c) => {
-    const LABEL = { cards: 'Карточки', sales: 'Продажи и возвраты', feedbacks: 'Отзывы', tariffs: 'Тарифы комиссий', products: 'Товары' };
+    const LABEL = { cards: 'Карточки', sales: 'Продажи и возвраты', feedbacks: 'Отзывы', logistics: 'Логистика WB', ads: 'Реклама WB', tariffs: 'Тарифы комиссий', products: 'Товары' };
     const now = Date.now();
     const items = Object.entries(c.report?.map ?? {}).map(([k, r]) => ({ k: LABEL[k] ?? k, raw: r.text, ...stepView(r, c.steps?.[k], now), ok: r.ok }));
     const bad = items.filter((i) => !i.ok);

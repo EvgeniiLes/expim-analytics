@@ -13,6 +13,7 @@ const HOSTS = {
   returns: 'https://returns-api.wildberries.ru',
   ozon: 'https://api-seller.ozon.ru',
   statistics: 'https://statistics-api.wildberries.ru',
+  advert: 'https://advert-api.wildberries.ru',
 };
 
 // Пауза между запросами к одному хосту: WB режет частые обращения (429).
@@ -91,6 +92,33 @@ export async function wbFeedbacks(token, { answered = false, take = 100, fetchIm
 export async function wbSales(token, { dateFrom, fetchImpl } = {}) {
   const r = await call(token, 'statistics', '/api/v1/supplier/sales', { fetchImpl, query: { dateFrom, flag: 0 } });
   return { ...r, items: r.ok && Array.isArray(r.data) ? r.data : [] };
+}
+
+// Отчёт о реализации: строки с delivery_rub — это логистика WB. Нужна категория токена «Статистика», лимит 1 запрос в минуту.
+export async function wbRealization(token, { dateFrom, dateTo, fetchImpl } = {}) {
+  const r = await call(token, 'statistics', '/api/v5/supplier/reportDetailByPeriod', { fetchImpl, query: { dateFrom, dateTo, limit: 100000, rrdid: 0 } });
+  const items = r.ok && Array.isArray(r.data) ? r.data : [];
+  const logByNm = {};
+  for (const x of items) { const d = Number(x.delivery_rub) || 0; if (d > 0 && x.nm_id) logByNm[x.nm_id] = (logByNm[x.nm_id] ?? 0) + d; }
+  return { ...r, items, logByNm };
+}
+
+// Рекламные кампании кабинета (id) и их расход по артикулам. Нужна категория токена «Продвижение».
+export async function wbAdCampaigns(token, { fetchImpl } = {}) {
+  const r = await call(token, 'advert', '/adv/v1/promotion/count', { fetchImpl });
+  const ids = [];
+  if (r.ok) for (const g of r.data?.adverts ?? []) for (const a of g.advert_list ?? []) ids.push(a.advertId);
+  return { ...r, ids };
+}
+export async function wbAdSpend(token, { ids, from, to, fetchImpl } = {}) {
+  const r = await call(token, 'advert', '/adv/v3/fullstats', { fetchImpl, query: { ids: ids.join(','), beginDate: from, endDate: to } });
+  const byNm = {};
+  if (r.ok && Array.isArray(r.data)) {
+    for (const camp of r.data) for (const d of camp.days ?? []) for (const app of d.apps ?? []) for (const nm of app.nm ?? []) {
+      const s = Number(nm.sum) || 0; if (s > 0 && nm.nmId) byNm[nm.nmId] = (byNm[nm.nmId] ?? 0) + s;
+    }
+  }
+  return { ...r, byNm };
 }
 
 // Заявки покупателей на возврат (только чтение).
