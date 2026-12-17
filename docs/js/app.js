@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.9';
+const BUILD = '2026-12-17.10';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -172,6 +172,7 @@ function bind() {
 
   const app = $('#app');
   app.addEventListener('click', onAppClick);
+  app.addEventListener('change', onWbFile);
   app.addEventListener('submit', onAppSubmit);
   app.addEventListener('change', onAppChange);
   $('#drill').addEventListener('click', (e) => { if (e.target.id === 'drill') e.target.close(); });
@@ -406,6 +407,25 @@ function render() {
 }
 
 // ───────────── кабинет, возвраты, боевые подключения ─────────────
+// Загрузка файла продаж WB, выгруженного скриптом scripts/wb-pull.mjs.
+async function onWbFile(e) {
+  const el = e.target.closest?.('input[data-wbfile]');
+  if (!el || !el.files?.[0]) return;
+  const cab = +el.dataset.cab;
+  try {
+    const rows = JSON.parse(await el.files[0].text());
+    if (!Array.isArray(rows)) throw new Error('в файле нет списка продаж');
+    const today = new Date().toISOString().slice(0, 10);
+    const imp = importWbSales(store, rows, { cabinetId: cab, marketplaceName: mpName('WB', cab), today });
+    persist();
+    state.cabinet = String(cab); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet();
+    state.preset = 'all'; state.tab = 'overview';
+    afterDataChange();
+    toast(`Из файла: строк ${imp.received}, новых продаж ${imp.sales}, обновлено ${imp.updated}, возвратов ${imp.returns}, заявок на возврат ${imp.requests}, создано товаров ${imp.products}`);
+  } catch (err) { toast(`Файл не загружен: ${err.message}`); }
+  el.value = '';
+}
+
 function applyCabinet() {
   const c = store.cabinets().find((x) => String(x.id) === String(state.cabinet));
   if (!c) state.cabinet = '';

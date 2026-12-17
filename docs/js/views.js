@@ -540,6 +540,7 @@ export function api(ctx) {
         <div class="actions" style="margin:0">${cab.id !== 1 ? `<button class="danger" data-act="cabinet-delete" data-id="${cab.id}">Удалить кабинет</button>` : ''}</div></div>
       ${own.some((c) => c.marketplace === 'wb') ? '<p class="muted" style="margin:6px 0">После добавления подключения всё загружается само (и затем каждые 15 минут, пока страница открыта). Глубина продаж WB: <select id="wb-days" style="width:auto"><option value="30">30 дней</option><option value="90" selected>90 дней</option><option value="180">180 дней</option><option value="365">365 дней</option></select> (нужна категория токена «Статистика», WB отдаёт не чаще раза в минуту)</p>' : ''}
       ${rows.length ? table(['Площадка', 'Режим', 'Ключ', 'Статус', 'Действия'], rows) : '<p class="muted">Подключений нет. Добавьте Wildberries или Ozon.</p>'}
+      ${own.some((c) => c.marketplace === 'wb') ? `<p class="muted" style="margin:8px 0">Если продажи упираются в лимит WB: выгрузите их скриптом <code>node scripts/wb-pull.mjs 90</code> (он сам ждёт, сколько просит WB) и загрузите файл: <input type="file" accept=".json" data-wbfile data-cab="${cab.id}" aria-label="Файл продаж WB"></p>` : ''}
       <form class="f f-conn" id="f-conn" data-cab="${cab.id}">
         <input type="hidden" name="cabinetId" value="${cab.id}">
         <div class="row" style="grid-template-columns:1fr 1fr 2fr">
