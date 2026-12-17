@@ -1,4 +1,4 @@
-import { Store, totals } from './db.js';
+﻿import { Store, totals } from './db.js';
 import { seed, seedYear } from './seed.js';
 import { ingest } from './ingest.js';
 import { fetchOzon, fetchWb, normalizeOzon, normalizeWb, SCENARIOS } from './adapters.js';
@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.5';
+const BUILD = '2026-12-17.6';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -242,8 +242,8 @@ async function act(btn) {
       afterDataChange(); toast(failed ? `Одобрено ${list.length - failed}, не удалось ${failed}` : `Одобрено заявок: ${list.length}`); break;
     }
     case 'conn-run': await connRun(v.id, v.what); break;
-    case 'conn-sync': await syncConnection(v.id); break;
-    case 'conn-sync-all': for (const c of state.conns) await syncConnection(c.id); break;
+    case 'conn-sync': await syncConnection(v.id, { force: true }); break;
+    case 'conn-sync-all': for (const c of state.conns) await syncConnection(c.id, { force: true }); break;
     case 'goto-live': $('#dataset').value = 'live'; $('#dataset').dispatchEvent(new Event('change')); break;
     case 'cabinet-delete': {
       if (!confirm('Удалить кабинет и его подключения (токены удалятся из этого браузера)?')) break;
@@ -428,11 +428,11 @@ function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conn
 // Понятное описание ошибки площадки: статус, текст от WB и подсказка по правам.
 function errText(r) {
   const d = typeof r.data === 'object' && r.data ? (r.data.detail || r.data.title || r.data.message || r.data.errorText || '') : String(r.data ?? '').slice(0, 160);
-  const hint = r.status === 401 ? ' Токен не принят или нет права на эту категорию.' : r.status === 403 ? ' У токена нет доступа к этой категории: выдайте её в кабинете WB.' : r.status === 429 ? ' WB ограничил частоту запросов, приложение повторит само через минуту.' : r.status === 0 ? ' Нет ответа: сеть, VPN или блокировщик.' : '';
+  const hint = r.status === 401 ? ' Токен не принят или нет права на эту категорию.' : r.status === 403 ? ' У токена нет доступа к этой категории: выдайте её в кабинете WB.' : r.status === 429 ? ' WB ограничил частоту запросов, приложение повторит само, когда пауза закончится.' : r.status === 0 ? ' Нет ответа: сеть, VPN или блокировщик.' : '';
   return `${r.status || 'нет ответа'}${d ? ' · ' + d : ''}.${hint}`;
 }
 
-async function connRun(id, what, { quiet = false } = {}) {
+async function connRun(id, what, { quiet = false, part = null } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c) return;
   const cab = store.cabinets().find((x) => x.id === c.cabinetId);
@@ -448,22 +448,27 @@ async function connRun(id, what, { quiet = false } = {}) {
     L.results.ping = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? 'WB отвечает, токен принят' : errText(r), raw: raw(r.data ?? r.error) };
   } else if (what === 'catalog') {
     // Тарифы меняются редко: кэш на сутки, при лимите WB берём устаревший кэш.
-    let cache = null;
-    try { cache = JSON.parse(localStorage.getItem('expim-wb-tariffs') || 'null'); } catch { /* пусто */ }
-    let t;
-    if (cache && Date.now() - cache.at < 24 * 3600 * 1000) t = { ok: true, status: 200, items: cache.items, cached: true };
-    else {
-      t = await live.wbTariffs(c.token);
-      if (t.ok) localStorage.setItem('expim-wb-tariffs', JSON.stringify({ at: Date.now(), items: t.items }));
-      else if (cache) t = { ok: true, status: 200, items: cache.items, cached: true };
+    let t = null, k = null;
+    if (!part || part === 'tariffs') {
+      let cache = null;
+      try { cache = JSON.parse(localStorage.getItem('expim-wb-tariffs') || 'null'); } catch { /* пусто */ }
+      if (cache && Date.now() - cache.at < 24 * 3600 * 1000) t = { ok: true, status: 200, items: cache.items, cached: true };
+      else {
+        t = await live.wbTariffs(c.token);
+        if (t.ok) localStorage.setItem('expim-wb-tariffs', JSON.stringify({ at: Date.now(), items: t.items }));
+        else if (cache && t.status === 429) t = { ok: true, status: 200, items: cache.items, cached: true };
+      }
+      L.tariffs = t.ok ? t.items : L.tariffs;
+      L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}${t.cached ? ' (из кэша)' : ''}` : errText(t), raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
     }
-    const k = await live.wbCards(c.token);
-    L.tariffs = t.ok ? t.items : null; L.cards = k.ok ? k.items : null;
-    L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}${t.cached ? ' (из кэша)' : ''}` : errText(t), raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
-    L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}${k.items.length ? '' : ' (в кабинете нет карточек или токен видит другой кабинет)'}` : errText(k), raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
-    c.check = { ok: t.ok || k.ok, status: k.status || t.status, at: stamp() };
-    if (!k.ok) toast(`Карточки не загружены: ${errText(k)}`);
-    if (k.ok && !quiet) { importAllCards(L); state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}, добавлены в учёт кабинета.`); saveConns(); render(); return; }
+    if (!part || part === 'cards') {
+      k = await live.wbCards(c.token);
+      L.cards = k.ok ? k.items : L.cards;
+      L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}${k.items.length ? '' : ' (в кабинете нет карточек или токен видит другой кабинет)'}` : errText(k), raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
+    }
+    c.check = { ok: !!(t?.ok || k?.ok), status: k?.status || t?.status, at: stamp() };
+    if (k && !k.ok && !quiet) toast(`Карточки не загружены: ${errText(k)}`);
+    if (k?.ok && !quiet) { importAllCards(L); state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}, добавлены в учёт кабинета.`); saveConns(); render(); return; }
     if (quiet) { saveConns(); return; }
   } else if (what === 'feedbacks') {
     const r = await live.wbFeedbacks(c.token);
@@ -556,44 +561,62 @@ function addCard(nm) {
   persist(); render(); toast('Товар добавлен в учёт');
 }
 
-// Полная загрузка по подключению: товары и тарифы, продажи с возвратами, отзывы. Запускается сама.
-async function syncConnection(id, { silent = false } = {}) {
+// Полная загрузка по подключению. У каждого метода своё расписание: после успеха следующий запуск
+// по сроку, после 429 пауза растёт (65 с, 130 с, 260 с… до 20 минут, либо сколько просит WB).
+const WB_STEPS = [
+  { name: 'cards', every: 15 * 60e3, run: 'catalog', part: 'cards' },
+  { name: 'sales', every: 15 * 60e3, run: 'sales' },
+  { name: 'feedbacks', every: 10 * 60e3, run: 'feedbacks' },
+  { name: 'tariffs', every: 24 * 3600e3, run: 'catalog', part: 'tariffs' },
+];
+const OZON_STEPS = [{ name: 'products', every: 15 * 60e3, run: 'catalog' }];
+const timers = new Map();
+
+async function syncConnection(id, { silent = false, force = false } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c || c.syncing) return;
-  c.syncing = true; c.lastTry = Date.now();
+  c.syncing = true;
   if (state.tab === 'overview') render();
   if (!silent) toast('Загружаю данные из API: товары, продажи, возвраты, отзывы…');
   try {
-    await connRun(id, 'catalog', { quiet: true });
-    if (state.live?.connId === id && state.live.cards) importAllCards(state.live);
-    if (c.marketplace === 'wb') {
-      await connRun(id, 'sales', { quiet: true });
-      await connRun(id, 'feedbacks', { quiet: true });
+    c.steps ||= {}; c.report ||= { at: '', map: {} }; c.report.map ||= {};
+    const steps = c.marketplace === 'ozon' ? OZON_STEPS : WB_STEPS;
+    let ran = 0;
+    for (const step of steps) {
+      const s = (c.steps[step.name] ||= { tries: 0, nextAt: 0, rateUntil: 0 });
+      if (s.rateUntil > Date.now() || (!force && s.nextAt > Date.now())) continue;
+      ran++;
+      await connRun(id, step.run, { quiet: true, part: step.part ?? null });
+      const L = state.live?.connId === id ? state.live : null;
+      const r = L?.results[step.name];
+      if (!r) continue;
+      c.report.map[step.name] = { ok: !!r.ok, text: String(r.summary ?? '').slice(0, 260) };
+      if (r.ok) { s.tries = 0; s.rateUntil = 0; s.nextAt = Date.now() + step.every; }
+      else if (r.status === 429) {
+        s.tries++;
+        const wait = Math.min(20 * 60e3, Math.max(live.lastRetryAfter() * 1000, 65e3 * 2 ** (s.tries - 1)));
+        s.rateUntil = s.nextAt = Date.now() + wait;
+      } else s.nextAt = Date.now() + 10 * 60e3;
+      if (r.ok && L.cards && (step.name === 'cards' || step.name === 'products' || step.name === 'tariffs')) importAllCards(L);
     }
-    const items = Object.entries(state.live?.connId === id ? state.live.results : {}).map(([k, r]) => ({ k, ok: !!r.ok, text: String(r.summary ?? '').slice(0, 260) }));
-    c.report = { at: new Date().toLocaleString('ru-RU'), items };
-    if (items.every((i) => i.ok)) c.lastSync = Date.now(); // с ошибками повторим при следующем открытии
+    c.report.at = new Date().toLocaleString('ru-RU');
     saveConns(); persist();
     if (!silent) { state.cabinet = String(c.cabinetId); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet(); state.preset = 'all'; }
     afterDataChange();
-    const res = Object.entries(state.live?.results ?? {});
-    const bad = res.filter(([, r]) => !r.ok);
-    toast(bad.length ? `Загрузка завершена с ошибками: ${bad.map(([k, r]) => k + ' — ' + r.summary).join('; ').slice(0, 300)}` : 'Данные загружены из API');
-    const limited = Object.values(state.live?.results ?? {}).some((r) => r.status === 429);
-    if (limited && (c.retries ?? 0) < 4) { c.retries = (c.retries ?? 0) + 1; setTimeout(() => syncConnection(id, { silent: true }), 66000); }
-    else if (!limited) c.retries = 0;
+    const bad = Object.entries(c.report.map).filter(([, r]) => !r.ok);
+    if (!silent || bad.length) toast(!ran ? 'Все методы уже обновлены, ждут своего срока или паузы после лимита WB' : bad.length ? `Загрузка с ошибками: ${bad.map(([k, r]) => k + ' — ' + r.text).join('; ').slice(0, 300)}` : 'Данные загружены из API');
+    // повтор только тех методов, что упали, когда истечёт пауза
+    const due = steps.filter((st) => c.report.map[st.name] && !c.report.map[st.name].ok).map((st) => c.steps[st.name].nextAt);
+    clearTimeout(timers.get(id));
+    if (due.length) timers.set(id, setTimeout(() => syncConnection(id, { silent: true }), Math.max(5000, Math.min(...due) - Date.now() + 1500)));
   } catch (e) {
-    c.report = { at: new Date().toLocaleString('ru-RU'), items: [{ k: 'ошибка', ok: false, text: e.message }] };
+    c.report = { at: new Date().toLocaleString('ru-RU'), map: { ошибка: { ok: false, text: e.message } } };
     saveConns(); render(); toast(`Загрузка не удалась: ${e.message}`);
   } finally { c.syncing = false; if (state.tab === 'overview') render(); }
 }
 async function autoSyncAll() {
   if (state.dataset !== 'live') return;
-  for (const c of state.conns) {
-    if (c.syncing || (c.report && c.lastSync && Date.now() - c.lastSync < AUTO_EVERY_MS)) continue;
-    if (c.lastTry && Date.now() - c.lastTry < 120000) continue; // не долбим WB после недавней попытки
-    await syncConnection(c.id, { silent: true });
-  }
+  for (const c of state.conns) await syncConnection(c.id, { silent: true }); // методы сами решают, пора ли им
 }
 
 // Кнопка «Подтянуть из API» на вкладке «Товары» работает с выбранным кабинетом.
@@ -602,7 +625,7 @@ async function syncProducts() {
   if (store.live && !cab) {
     const all = state.conns;
     if (!all.length) { toast('Нет подключений: добавьте токен на вкладке «API»'); state.tab = 'api'; render(); return; }
-    for (const c of all) await syncConnection(c.id, { silent: true });
+    for (const c of all) await syncConnection(c.id, { force: true });
     return;
   }
   if (!store.live && (!cab || cab === 1)) {

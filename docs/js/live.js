@@ -18,6 +18,8 @@ const HOSTS = {
 // Пауза между запросами к одному хосту: WB режет частые обращения (429).
 const lastCall = new Map();
 const MIN_GAP_MS = 1200;
+let lastRetry = 0; // секунды, которые WB просил подождать после последнего 429 (0, если заголовок не виден)
+export const lastRetryAfter = () => lastRetry;
 async function throttle(host) {
   const at = Math.max(Date.now(), (lastCall.get(host) ?? 0) + MIN_GAP_MS);
   lastCall.set(host, at);
@@ -35,6 +37,7 @@ async function call(token, host, path, { method = 'GET', query = null, body = nu
       headers: { ...(headers ?? { Authorization: token }), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
+    if (res.status === 429) lastRetry = Number(res.headers.get('X-Ratelimit-Retry') || res.headers.get('Retry-After') || 0) || 0;
     const text = await res.text();
     let data = text;
     try { data = JSON.parse(text); } catch { /* ответ не JSON */ }

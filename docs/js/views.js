@@ -45,9 +45,15 @@ function cabinetStatus(store, state) {
   const conns = state.conns.filter((c) => (!cab || c.cabinetId === cab) && names.has(c.cabinetId));
   if (!conns.length) return `<div class="banner">Кабинет «${esc(names.get(cab) ?? '')}» без подключений: данных нет. <button class="ghost" data-goto="api">Добавить подключение</button></div>`;
   return conns.map((c) => {
-    const items = c.report?.items ?? [];
+    const LABEL = { cards: 'карточки', sales: 'продажи и возвраты', feedbacks: 'отзывы', tariffs: 'тарифы', products: 'товары' };
+    const now = Date.now();
+    const items = Object.entries(c.report?.map ?? {}).map(([k, r]) => {
+      const s = c.steps?.[k];
+      const wait = !r.ok && s?.nextAt > now ? ` · повтор через ${Math.max(1, Math.ceil((s.nextAt - now) / 60000))} мин` : '';
+      return { k: LABEL[k] ?? k, ok: r.ok, text: r.text + wait };
+    });
     const bad = items.filter((i) => !i.ok);
-    const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !c.report ? '<b>Загрузка из API ещё не завершалась.</b>' : bad.length ? `<b class="neg">Загрузка из API: есть ошибки</b> (${esc(c.report.at)})` : `<b class="pos">Загрузка из API прошла</b> (${esc(c.report.at)})`;
+    const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !c.report?.map || !items.length ? '<b>Загрузка из API ещё не завершалась.</b>' : bad.length ? `<b class="neg">Загрузка из API: есть ошибки</b> (${esc(c.report.at)})` : `<b class="pos">Загрузка из API прошла</b> (${esc(c.report.at)})`;
     return `<div class="banner ${bad.length ? '' : 'info'}">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(names.get(c.cabinetId))}»: ${head}
       <ul style="margin:6px 0 8px">${items.map((i) => `<li class="${i.ok ? '' : 'neg'}"><b>${esc(i.k)}</b>: ${esc(i.text)}</li>`).join('')}</ul>
       <button data-act="conn-sync" data-id="${c.id}" ${c.syncing ? 'disabled' : ''}>Загрузить сейчас</button></div>`;
