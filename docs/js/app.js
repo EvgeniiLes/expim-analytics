@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.19';
+const BUILD = '2026-12-18.2';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -265,6 +265,19 @@ async function act(btn) {
     case 'conn-run': await connRun(v.id, v.what); break;
     case 'conn-sync': await syncConnection(v.id, { force: true }); break;
     case 'diag': state.diag = diagnostics(); try { await navigator.clipboard.writeText(state.diag); toast('Диагностика скопирована, её можно вставить в чат'); } catch { toast('Диагностика показана на странице'); } render(); break;
+    case 'api-exp': {
+      const from = $('#api-from')?.value, to = $('#api-to')?.value;
+      if (!from || !to || from > to) { toast('Укажите период: «с» не позже «по»'); break; }
+      const cab = store.mpScope;
+      const c = state.conns.find((x) => x.marketplace === 'wb' && (!cab || x.cabinetId === cab));
+      if (!c) { toast('Нет подключения WB в выбранном кабинете: добавьте токен на вкладке «API»'); break; }
+      toast(v.type === 'ads' ? 'Запрашиваю рекламу у WB (несколько запросов, до минуты)…' : 'Запрашиваю отчёт о реализации у WB…');
+      await connRun(c.id, v.type, { quiet: true, period: { from, to } });
+      const r = state.live?.results?.[v.type];
+      afterDataChange();
+      toast(r ? (r.ok ? `Готово: ${r.summary}` : `Не загружено: ${r.summary}`) : 'Нет ответа');
+      break;
+    }
     case 'alloc-del': store.saveAllocations(store.allocations().filter((a) => a.id !== v.id)); afterDataChange(); toast('Распределение удалено'); break;
     case 'cost-template': {
       const rows = store.costRows().map((r) => { const s = store.getSetting(`cost:${r.product_id}`, null) ?? {}; return `${r.sku};${s.purchase ?? r.start_cost ?? ''};${s.logistics ?? ''};${s.other ?? ''}`; });
@@ -584,7 +597,7 @@ function errText(r) {
   return `${r.status || 'нет ответа'}${d ? ' · ' + d : ''}.${hint}`;
 }
 
-async function connRun(id, what, { quiet = false, part = null } = {}) {
+async function connRun(id, what, { quiet = false, part = null, period = null } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c) return;
   const cab = store.cabinets().find((x) => x.id === c.cabinetId);
@@ -677,14 +690,20 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
     // Расходы раскладываются на продажи кабинета: нужны сами продажи в базе, а не успех последней загрузки.
     const have = store.one('SELECT COUNT(*) AS n FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE m.cabinet_id = :c', { c: c.cabinetId }).n;
     if (!have) { L.results[what] = { ok: false, status: 0, summary: 'ждёт загрузки продаж: расходы раскладываются на продажи', raw: '' }; saveConns(); return; }
-    const today = new Date().toISOString().slice(0, 10), days = +(c.days || 90), from = addDays(today, -days + 1);
+    const today = new Date().toISOString().slice(0, 10), days = +(c.days || 90);
+    const to = period?.to ?? today, from = period?.from ?? addDays(today, -days + 1);
+    const span = Math.round((new Date(to) - new Date(from)) / 864e5) + 1;
     const need = what === 'ads' ? 'Продвижение' : 'Статистика';
     const fail = (r) => { L.results[what] = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ` Нужна категория токена «${need}».` : ''), raw: raw(r.data ?? r.error) }; };
-    let byNm = {}, rows = 0;
+    let byNm = {}, rows = 0, sample = '';
     if (what === 'logistics') {
-      const r = await live.wbRealization(c.token, { dateFrom: from, dateTo: today });
+      const r = await live.wbRealization(c.token, { dateFrom: from, dateTo: to });
       if (!r.ok) { fail(r); saveConns(); return; }
       byNm = r.logByNm; rows = r.items.length;
+      // Для диагностики: какие поля реально прислал WB (без персональных данных), и сколько строк с логистикой.
+      const withLog = r.items.filter((x) => Number(x.delivery_rub) > 0).length;
+      if (!withLog) { L.results[what] = { ok: true, status: 200, summary: `в отчёте о реализации за ${from} — ${to} ${r.items.length ? `${r.items.length} строк, но ни в одной нет логистики (delivery_rub = 0)` : 'нет строк: отчёт за этот период ещё не сформирован WB (выходит с задержкой в несколько дней) или токену не хватает категории «Статистика»'}`, raw: `поля первой строки: ${Object.keys(r.items[0] ?? {}).join(', ') || 'нет строк'}` }; saveConns(); return; }
+      sample = `строк с delivery_rub>0: ${withLog}; поля первой строки: ${Object.keys(r.items[0] ?? {}).join(', ') || 'нет строк'}; операции: ${[...new Set(r.items.map((x) => x.supplier_oper_name))].slice(0, 8).join(' | ')}`;
     } else {
       const camps = await live.wbAdCampaigns(c.token);
       if (!camps.ok) { fail(camps); saveConns(); return; }
@@ -692,8 +711,8 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
       const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
       let first = true;
       // WB отдаёт статистику рекламы окнами до 31 дня и до 50 кампаний за запрос
-      for (let w = 0; w < days; w += 31) {
-        const wFrom = addDays(today, -Math.min(days - 1, w + 30)), wTo = addDays(today, -w);
+      for (let w = 0; w < span; w += 31) {
+        const wFrom = addDays(to, -Math.min(span - 1, w + 30)), wTo = addDays(to, -w);
         for (let i = 0; i < camps.ids.length; i += 50) {
           if (!first) { lockTake(); await sleep(22000); }
           first = false;
@@ -703,8 +722,8 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
         }
       }
     }
-    const res = applyApiAllocation(c, what, byNm, from, today);
-    L.results[what] = { ok: true, status: 200, summary: `${what === 'ads' ? `кампаний: ${rows}` : `строк отчёта: ${rows}`}, ${label} ${money(res.total)} разложена на ${res.sales} продаж по ${res.products} товарам${res.skipped ? `, без товара или продаж в кабинете: ${res.skipped}` : ''}`, raw: raw(Object.entries(byNm).slice(0, 5)) };
+    const res = applyApiAllocation(c, what, byNm, from, to);
+    L.results[what] = { ok: true, status: 200, summary: `${what === 'ads' ? `кампаний: ${rows}` : `строк отчёта: ${rows}`}, ${label} ${money(res.total)} разложена на ${res.sales} продаж по ${res.products} товарам${res.skipped ? `, без товара или продаж в кабинете: ${res.skipped}` : ''}`, raw: sample || raw(Object.entries(byNm).slice(0, 5)) };
     afterDataChange();
   } else if (what === 'claims') {
     const r = await live.wbClaims(c.token);
@@ -720,7 +739,8 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
 function applyApiAllocation(c, type, byNm, from, to) {
   const mid = store.ensureMarketplace('wb', mpName('WB', c.cabinetId), c.cabinetId);
   const tag = `${type}:${c.id}`;
-  const list = store.allocations().filter((a) => a.api !== tag);
+  // Свежая загрузка заменяет прежние API-распределения этого типа только внутри своего периода.
+  const list = store.allocations().filter((a) => !(a.api === tag && a.from <= to && a.to >= from));
   let products = 0, skipped = 0, sales = 0, total = 0;
   for (const [nm, raw] of Object.entries(byNm)) {
     const l = store.one('SELECT product_id FROM listings WHERE marketplace_id = :m AND external_id = :e', { m: mid, e: String(nm) });
@@ -804,7 +824,7 @@ function diagnostics() {
     for (const [k, r] of Object.entries(c.report?.map ?? {})) lines.push(`  итог ${k}: ${r.ok ? 'ок' : 'ошибка'} · ${r.text}`);
   }
   lines.push(`в базе: товаров ${n('SELECT COUNT(*) n FROM products')}, привязок к площадкам ${n('SELECT COUNT(*) n FROM listings')}, продаж ${n('SELECT COUNT(*) n FROM sales')}, возвратов ${n('SELECT COUNT(*) n FROM returns')}, отзывов ${n('SELECT COUNT(*) n FROM reviews')}`);
-  for (const [k, r] of Object.entries(state.live?.results ?? {})) lines.push(`ответ ${k}: статус ${r.status}, ${r.summary}\n    ${String(r.raw ?? '').slice(0, 400).replace(/\n/g, ' ')}`);
+  for (const [k, r] of Object.entries(state.live?.results ?? {})) lines.push(`ответ ${k}: статус ${r.status}, ${r.summary}\n    ${String(r.raw ?? '').slice(0, 1200).replace(/\n/g, ' ')}`);
   lines.push(`другая вкладка держит загрузку: ${lockHeld() ? 'да' : 'нет'}`);
   return lines.join('\n');
 }
@@ -950,3 +970,4 @@ boot().catch((e) => {
   $('#app').innerHTML = `<p class="pad neg">Не удалось запустить: ${esc(e.message)}. Откройте страницу через сервер (npm start), а не как файл.</p>`;
   console.error(e);
 });
+

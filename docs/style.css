@@ -170,3 +170,6 @@ label.filebtn { display: inline-block; background: var(--accent); color: #fff; b
 .card-head .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 label.filebtn.ghost-btn { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+
+.api-exp { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.api-exp label { display: flex; gap: 4px; align-items: center; color: var(--muted); }
