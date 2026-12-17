@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.18';
+const BUILD = '2026-12-17.19';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -674,7 +674,9 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
     L.results.sales = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ' Для продаж нужна категория токена «Статистика».' : ''), raw: raw(r.data ?? r.error) };
   } else if (what === 'logistics' || what === 'ads') {
     const label = what === 'ads' ? 'реклама' : 'логистика';
-    if (!c.report?.map?.sales?.ok) { L.results[what] = { ok: false, status: 0, summary: 'ждёт загрузки продаж: расходы раскладываются на продажи', raw: '' }; saveConns(); return; }
+    // Расходы раскладываются на продажи кабинета: нужны сами продажи в базе, а не успех последней загрузки.
+    const have = store.one('SELECT COUNT(*) AS n FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE m.cabinet_id = :c', { c: c.cabinetId }).n;
+    if (!have) { L.results[what] = { ok: false, status: 0, summary: 'ждёт загрузки продаж: расходы раскладываются на продажи', raw: '' }; saveConns(); return; }
     const today = new Date().toISOString().slice(0, 10), days = +(c.days || 90), from = addDays(today, -days + 1);
     const need = what === 'ads' ? 'Продвижение' : 'Статистика';
     const fail = (r) => { L.results[what] = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ` Нужна категория токена «${need}».` : ''), raw: raw(r.data ?? r.error) }; };
