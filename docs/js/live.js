@@ -12,6 +12,7 @@ const HOSTS = {
   feedbacks: 'https://feedbacks-api.wildberries.ru',
   returns: 'https://returns-api.wildberries.ru',
   ozon: 'https://api-seller.ozon.ru',
+  statistics: 'https://statistics-api.wildberries.ru',
 };
 
 async function call(token, host, path, { method = 'GET', query = null, body = null, headers = null, fetchImpl = fetch } = {}) {
@@ -69,6 +70,12 @@ export async function wbFeedbacks(token, { answered = false, take = 100, fetchIm
   const list = r.ok ? (r.data?.data?.feedbacks ?? []) : [];
   return { ...r, items: list.map((f) => ({ id: f.id, nmId: f.productDetails?.nmId, product: f.productDetails?.productName, rating: f.productValuation,
     text: [f.text, f.pros && `Плюсы: ${f.pros}`, f.cons && `Минусы: ${f.cons}`].filter(Boolean).join(' '), date: (f.createdDate ?? '').slice(0, 10), answered: !!f.answer })) };
+}
+
+// Продажи и возвраты за период (статистика WB, лимит: 1 запрос в минуту).
+export async function wbSales(token, { dateFrom, fetchImpl } = {}) {
+  const r = await call(token, 'statistics', '/api/v1/supplier/sales', { fetchImpl, query: { dateFrom, flag: 0 } });
+  return { ...r, items: r.ok && Array.isArray(r.data) ? r.data : [] };
 }
 
 // Заявки покупателей на возврат (только чтение).

@@ -499,10 +499,11 @@ export function api(ctx) {
         <pre class="sql">${esc(v.raw ?? '')}</pre></details>`).join('')}</section>` : '';
   const mine = state.conns;
   const connRow = (c) => [c.marketplace === 'ozon' ? 'Ozon' : 'Wildberries', chip('боевой · чтение', 'good'), esc(maskToken(c.token)),
-    c.check ? chip(c.check.ok ? `ок · ${c.check.at}` : `ошибка ${c.check.status || ''} · ${c.check.at}`, c.check.ok ? 'good' : 'bad') : chip('не проверялось', ''),
-    `<div class="actions" style="margin:0"><button class="ghost" data-act="conn-run" data-what="ping" data-id="${c.id}">Проверить</button>
+    c.syncing ? chip('загружаю…', 'warn') : c.check ? chip(c.check.ok ? `ок · ${c.check.at}` : `ошибка ${c.check.status || ''} · ${c.check.at}`, c.check.ok ? 'good' : 'bad') : chip('не проверялось', ''),
+    `<div class="actions" style="margin:0"><button data-act="conn-sync" data-id="${c.id}">Обновить всё</button> <button class="ghost" data-act="conn-run" data-what="ping" data-id="${c.id}">Проверить</button>
       <button class="ghost" data-act="conn-run" data-what="catalog" data-id="${c.id}">${c.marketplace === 'ozon' ? 'Товары' : 'Карточки и комиссии'}</button>
-      ${c.marketplace === 'wb' ? `<button class="ghost" data-act="conn-run" data-what="feedbacks" data-id="${c.id}">Отзывы</button>
+      ${c.marketplace === 'wb' ? `<button class="ghost" data-act="conn-run" data-what="sales" data-id="${c.id}">Продажи</button>
+      <button class="ghost" data-act="conn-run" data-what="feedbacks" data-id="${c.id}">Отзывы</button>
       <button class="ghost" data-act="conn-run" data-what="claims" data-id="${c.id}">Заявки на возврат</button>` : ''}
       <button class="danger" data-act="conn-delete" data-id="${c.id}">Удалить</button></div>`];
   const cabCard = (cab) => {
@@ -512,6 +513,7 @@ export function api(ctx) {
     const rows = [...demo, ...own.map(connRow)];
     return `<div class="cab-card"><div class="card-head"><h3 style="margin:0">${esc(cab.name)}${String(store.mpScope) === String(cab.id) ? ' <span class="chip good">выбран</span>' : ''}</h3>
         <div class="actions" style="margin:0">${cab.id !== 1 ? `<button class="danger" data-act="cabinet-delete" data-id="${cab.id}">Удалить кабинет</button>` : ''}</div></div>
+      ${own.some((c) => c.marketplace === 'wb') ? '<p class="muted" style="margin:6px 0">После добавления подключения всё загружается само (и затем каждые 15 минут, пока страница открыта). Глубина продаж WB: <select id="wb-days" style="width:auto"><option value="30">30 дней</option><option value="90" selected>90 дней</option><option value="180">180 дней</option><option value="365">365 дней</option></select> (нужна категория токена «Статистика», WB отдаёт не чаще раза в минуту)</p>' : ''}
       ${rows.length ? table(['Площадка', 'Режим', 'Ключ', 'Статус', 'Действия'], rows) : '<p class="muted">Подключений нет. Добавьте Wildberries или Ozon.</p>'}
       <form class="f f-conn" id="f-conn" data-cab="${cab.id}">
         <input type="hidden" name="cabinetId" value="${cab.id}">
@@ -528,7 +530,7 @@ export function api(ctx) {
     Здесь, в демо, ключ можно ввести самому для проверки: он сохраняется только в этом браузере (<code>localStorage</code>) и уходит только на домены площадок.
     Используйте ключи <b>только на чтение</b>; записывающих запросов (ответ на отзыв, решение по возврату) в демо нет намеренно.</div>
     <section class="card" style="margin-bottom:14px"><h2>Кабинеты магазинов</h2>
-      <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений в кабинет загружаются карточки, тарифы и отзывы; продажи и закупки пока приходят только из демо-данных.</p>
+      <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений WB в кабинет загружаются карточки, тарифы, отзывы, продажи и возвраты; закупки для себестоимости добавляются вручную на вкладке «Операции» (или приходят из учётной системы).</p>
       ${store.cabinets().map(cabCard).join('')}
       <form class="f" id="f-cabinet" style="margin-top:14px"><div class="row" style="grid-template-columns:2fr 1fr"><label>Новый кабинет<input name="name" required placeholder="Например, ИП Иванов"></label><button>Создать кабинет</button></div></form></section>
     ${liveCard}

@@ -4,8 +4,9 @@ import { ingest } from './ingest.js';
 import { fetchOzon, fetchWb, normalizeOzon, normalizeWb, SCENARIOS } from './adapters.js';
 import { syncFromApi, syncCatalog } from './sync.js';
 import * as live from './live.js';
+import { importWbSales } from './wbsales.js';
 import { WORLD_END } from './datagen.js';
-import { PRESETS, COMPARE, preset, comparePeriod } from './periods.js';
+import { PRESETS, COMPARE, preset, comparePeriod, addDays } from './periods.js';
 import { autoReview } from './analytics.js';
 import { runAutoReplies, DEFAULT_AUTO_REPLY } from './reviews.js';
 import * as ai from './ai.js';
@@ -15,6 +16,7 @@ import * as V from './views.js';
 const KEY_AI = 'expim-anthropic-key';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
+const AUTO_EVERY_MS = 15 * 60 * 1000;
 const KEY_CONNS = 'expim-connections';
 const dbKey = (ds) => `expim-analytics-db-v5-${ds}`;
 const $ = (s) => document.querySelector(s);
@@ -36,6 +38,8 @@ const state = {
 const chat = { history: [], log: [], busy: false };
 
 // ───────────── запуск и данные ─────────────
+setInterval(() => { if (store) autoSyncAll(); }, AUTO_EVERY_MS);
+
 async function boot() {
   const [schema, report, stock] = await Promise.all(['schema', 'report', 'stock'].map((n) =>
     fetch(`sql/${n}.sql`).then((r) => { if (!r.ok) throw new Error(`sql/${n}.sql: ${r.status}`); return r.text(); })));
@@ -69,6 +73,7 @@ async function loadDataset() {
   applyPreset();
   fillControls();
   render();
+  autoSyncAll();
 }
 
 function persist() {
@@ -227,6 +232,7 @@ async function act(btn) {
       afterDataChange(); toast(failed ? `Одобрено ${list.length - failed}, не удалось ${failed}` : `Одобрено заявок: ${list.length}`); break;
     }
     case 'conn-run': await connRun(v.id, v.what); break;
+    case 'conn-sync': await syncConnection(v.id); break;
     case 'cabinet-delete': {
       if (!confirm('Удалить кабинет и его подключения (токены удалятся из этого браузера)?')) break;
       try { store.deleteCabinet(+v.id); } catch (e) { toast(e.message); break; }
@@ -291,7 +297,8 @@ function onAppSubmit(e) {
     const token = v.token?.trim(), clientId = v.clientId?.trim();
     if (!token || (v.marketplace === 'ozon' && !clientId)) { toast(v.marketplace === 'ozon' ? 'Для Ozon нужны Client-Id и Api-Key' : 'Вставьте токен'); return; }
     state.conns.push({ id: `c${Date.now()}`, cabinet: store.cabinets().find((x) => x.id === +v.cabinetId)?.name, cabinetId: +v.cabinetId, marketplace: v.marketplace, token, clientId: clientId || null, addedAt: new Date().toISOString().slice(0, 10), check: null });
-    saveConns(); render(); toast('Подключение добавлено. Нажмите «Проверить».');
+    saveConns(); render();
+    syncConnection(state.conns[state.conns.length - 1].id);
     return;
   }
   const err = f.querySelector('.err');
@@ -401,7 +408,7 @@ function decideReturn(id, decision) {
   toast(decision === 'approved' ? 'Возврат одобрен и учтён (выручка и остатки пересчитаны)' : 'В возврате отказано, учёт не менялся');
 }
 
-function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conns)); }
+function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conns.map(({ syncing, ...c }) => c))); }
 
 // Понятное описание ошибки площадки: статус, текст от WB и подсказка по правам.
 function errText(r) {
@@ -451,11 +458,33 @@ async function connRun(id, what, { quiet = false } = {}) {
       imp = `, в кабинет загружено ${added}, не сопоставлено с товарами ${skipped} (добавьте карточки на вкладке «Товары»)`;
     }
     L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}${imp}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
+  } else if (what === 'sales') {
+    const days = +($('#wb-days')?.value || c.days || 90);
+    if (quiet && c.lastSales && Date.now() - c.lastSales < 65000) { L.results.sales = { ok: true, status: 200, summary: 'пропущено: WB отдаёт продажи не чаще раза в минуту', raw: '' }; return; }
+    const today = new Date().toISOString().slice(0, 10);
+    const r = await live.wbSales(c.token, { dateFrom: addDays(today, -days) });
+    let sum = '';
+    if (r.ok) {
+      const imp = importWbSales(store, r.items, { cabinetId: c.cabinetId, marketplaceName: mpName('WB', c.cabinetId), today });
+      persist();
+      sum = `получено строк ${imp.received}: новых продаж ${imp.sales}, обновлено ${imp.updated}, без изменений ${imp.unchanged}, возвратов ${imp.returns}, заявок на возврат ${imp.requests}, создано товаров ${imp.products}, пропущено ${imp.skipped}, возврат без продажи в периоде ${imp.unmapped}`;
+      L.results.sales = { ok: true, status: r.status, summary: sum, raw: raw(r.items.slice(0, 2)) };
+      c.check = { ok: true, status: r.status, at: stamp() }; c.lastSales = Date.now();
+      if (quiet) { saveConns(); return; }
+      state.cabinet = String(c.cabinetId); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet();
+      state.preset = 'all'; state.tab = imp.sales + imp.updated + imp.unchanged ? 'overview' : state.tab;
+      saveConns(); afterDataChange();
+      toast(imp.received ? 'Продажи загружены в кабинет. Себестоимость появится после добавления закупок.' : 'WB не вернул продаж за выбранный период');
+      return;
+    }
+    L.results.sales = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ' Для продаж нужна категория токена «Статистика».' : ''), raw: raw(r.data ?? r.error) };
   } else if (what === 'claims') {
     const r = await live.wbClaims(c.token);
     L.results.claims = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `заявок на возврат: ${r.items.length}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 2) : r.data ?? r.error) };
   }
-  saveConns(); render(); toast('Готово');
+  saveConns();
+  if (quiet) return;
+  render(); toast('Готово');
   document.querySelector('#live-results')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -500,6 +529,35 @@ function addCard(nm) {
   if (!card) return;
   importCard(card, state.live);
   persist(); render(); toast('Товар добавлен в учёт');
+}
+
+// Полная загрузка по подключению: товары и тарифы, продажи с возвратами, отзывы. Запускается сама.
+async function syncConnection(id, { silent = false } = {}) {
+  const c = state.conns.find((x) => x.id === id);
+  if (!c || c.syncing) return;
+  c.syncing = true;
+  if (!silent) toast('Загружаю данные из API: товары, продажи, возвраты, отзывы…');
+  try {
+    await connRun(id, 'catalog', { quiet: true });
+    if (state.live?.connId === id && state.live.cards) importAllCards(state.live);
+    if (c.marketplace === 'wb') {
+      await connRun(id, 'sales', { quiet: true });
+      await connRun(id, 'feedbacks', { quiet: true });
+    }
+    c.lastSync = Date.now();
+    saveConns(); persist();
+    if (!silent) { state.cabinet = String(c.cabinetId); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet(); state.preset = 'all'; }
+    afterDataChange();
+    const res = Object.entries(state.live?.results ?? {});
+    const bad = res.filter(([, r]) => !r.ok);
+    toast(bad.length ? `Загрузка завершена с ошибками: ${bad.map(([k, r]) => k + ' — ' + r.summary).join('; ').slice(0, 300)}` : 'Данные загружены из API');
+  } finally { c.syncing = false; }
+}
+async function autoSyncAll() {
+  for (const c of state.conns) {
+    if (c.syncing || (c.lastSync && Date.now() - c.lastSync < AUTO_EVERY_MS)) continue;
+    await syncConnection(c.id, { silent: true });
+  }
 }
 
 // Кнопка «Подтянуть из API» на вкладке «Товары» работает с выбранным кабинетом.
