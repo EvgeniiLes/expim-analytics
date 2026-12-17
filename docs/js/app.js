@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.4';
+const BUILD = '2026-12-18.6';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -271,11 +271,17 @@ async function act(btn) {
       const cab = store.mpScope;
       const c = state.conns.find((x) => x.marketplace === 'wb' && (!cab || x.cabinetId === cab));
       if (!c) { toast('Нет подключения WB в выбранном кабинете: добавьте токен на вкладке «API»'); break; }
-      toast(v.type === 'ads' ? 'Запрашиваю рекламу у WB (несколько запросов, до минуты)…' : 'Запрашиваю отчёт о реализации у WB…');
-      await connRun(c.id, v.type, { quiet: true, period: { from, to } });
-      const r = state.live?.results?.[v.type];
+      const types = v.type === 'all' ? ['sales', 'logistics', 'ads'] : [v.type];
+      const out = [];
+      for (const t of types) {
+        toast(t === 'sales' ? 'Запрашиваю продажи у WB…' : t === 'ads' ? 'Запрашиваю рекламу у WB (несколько запросов, до минуты)…' : 'Запрашиваю отчёт о реализации у WB…');
+        await connRun(c.id, t, { quiet: true, period: { from, to } });
+        const r = state.live?.results?.[t];
+        out.push(`${{ sales: 'Продажи', logistics: 'Логистика', ads: 'Реклама' }[t]}: ${r ? (r.ok ? r.summary : `не загружено, ${r.summary}`) : 'нет ответа'}`);
+        if (t === 'sales' && r?.ok) { store.refreshStartLots(); store.applyAllocations(); }
+      }
       afterDataChange();
-      toast(r ? (r.ok ? `Готово: ${r.summary}` : `Не загружено: ${r.summary}`) : 'Нет ответа');
+      toast(out.join('. ').slice(0, 420));
       break;
     }
     case 'alloc-del': store.saveAllocations(store.allocations().filter((a) => a.id !== v.id)); afterDataChange(); toast('Распределение удалено'); break;
@@ -666,9 +672,9 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
     L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}${imp}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
   } else if (what === 'sales') {
     const days = +($('#wb-days')?.value || c.days || 90);
-    if (quiet && c.lastSales && Date.now() - c.lastSales < 65000) { L.results.sales = { ok: true, status: 200, summary: 'пропущено: WB отдаёт продажи не чаще раза в минуту', raw: '' }; return; }
+    if (quiet && !period && c.lastSales && Date.now() - c.lastSales < 65000) { L.results.sales = { ok: true, status: 200, summary: 'пропущено: WB отдаёт продажи не чаще раза в минуту', raw: '' }; return; }
     const today = new Date().toISOString().slice(0, 10);
-    const r = await live.wbSales(c.token, { dateFrom: addDays(today, -days) });
+    const r = await live.wbSales(c.token, { dateFrom: period?.from ?? addDays(today, -days) });
     let sum = '';
     if (r.ok) {
       const imp = importWbSales(store, r.items, { cabinetId: c.cabinetId, marketplaceName: mpName('WB', c.cabinetId), today });
@@ -695,7 +701,7 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
     const span = Math.round((new Date(to) - new Date(from)) / 864e5) + 1;
     const need = what === 'ads' ? 'Продвижение' : 'Статистика';
     const fail = (r) => { L.results[what] = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ` Нужна категория токена «${need}».` : ''), raw: raw(r.data ?? r.error) }; };
-    let byNm = {}, rows = 0, sample = '';
+    let byNm = {}, rows = 0, sample = '', shape = '', campTotal = 0;
     if (what === 'logistics') {
       const r = await live.wbRealization(c.token, { dateFrom: from, dateTo: to });
       if (!r.ok) { fail(r); saveConns(); return; }
@@ -709,7 +715,7 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
       if (!camps.ok) { fail(camps); saveConns(); return; }
       rows = camps.ids.length;
       const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-      let first = true, shape = '', campTotal = 0;
+      let first = true;
       // WB отдаёт статистику рекламы окнами до 31 дня и до 50 кампаний за запрос
       for (let w = 0; w < span; w += 31) {
         const wFrom = addDays(to, -Math.min(span - 1, w + 30)), wTo = addDays(to, -w);

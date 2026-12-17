@@ -262,9 +262,10 @@ function allocCard(store, state, crows) {
     <p class="muted" style="margin:0 0 8px">Выберите товары, период и сумму из рекламного кабинета или отчёта площадки: сумма разложится на продажи этих товаров за период пропорционально выручке или штукам и попадёт в расходы и прибыль. Новые продажи в периоде подхватываются сами. Автоматическая подгрузка рекламы и логистики по API пока не подключена.</p>
     <div class="api-exp"><b>Из WB по API за нужный период:</b>
       <label>с<input type="date" id="api-from" value="${state.from}"></label><label>по<input type="date" id="api-to" value="${state.to}"></label>
+      <button data-act="api-exp" data-type="all">Загрузить всё за период</button>
       <button class="ghost" data-act="api-exp" data-type="logistics">Логистика из отчёта о реализации</button>
       <button class="ghost" data-act="api-exp" data-type="ads">Реклама из рекламного кабинета</button></div>
-    <p class="muted" style="margin:6px 0 10px">Загрузка заменяет прежние данные из API только внутри выбранных дат. Отчёт о реализации у WB ограничен одним запросом в минуту, рекламу для длинных периодов страница запрашивает окнами по 31 день с паузами.</p>
+    <p class="muted" style="margin:6px 0 10px">«Загрузить всё» по очереди берёт продажи, логистику и рекламу (разные серверы WB, у каждого свой лимит, одним запросом их получить нельзя). Загрузка заменяет прежние данные из API только внутри выбранных дат. Отчёт о реализации у WB ограничен одним запросом в минуту, рекламу для длинных периодов страница запрашивает окнами по 31 день с паузами.</p>
     <form class="f" id="f-alloc"><div class="row">
       <label>Что распределяем<select name="type"><option value="ads">Реклама</option><option value="logistics">Логистика</option></select></label>
       <label>Период с<input type="date" name="from" value="${state.from}" required></label>
