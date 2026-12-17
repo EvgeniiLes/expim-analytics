@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.3';
+const BUILD = '2026-12-18.4';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -709,7 +709,7 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
       if (!camps.ok) { fail(camps); saveConns(); return; }
       rows = camps.ids.length;
       const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-      let first = true;
+      let first = true, shape = '', campTotal = 0;
       // WB отдаёт статистику рекламы окнами до 31 дня и до 50 кампаний за запрос
       for (let w = 0; w < span; w += 31) {
         const wFrom = addDays(to, -Math.min(span - 1, w + 30)), wTo = addDays(to, -w);
@@ -719,9 +719,12 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
           const r = await live.wbAdSpend(c.token, { ids: camps.ids.slice(i, i + 50), from: wFrom, to: wTo });
           if (!r.ok) { fail(r); saveConns(); return; }
           for (const [nm, s] of Object.entries(r.byNm)) byNm[nm] = (byNm[nm] ?? 0) + s;
+          shape ||= r.shape; campTotal += r.campSum;
         }
       }
     }
+    if (what === 'ads') sample = `кампаний: ${rows}; расход кампаний всего ${money(campTotal)}; по артикулам найдено ${Object.keys(byNm).length}; структура ответа: ${shape || 'ответ без данных'}`;
+    if (what === 'ads' && !Object.keys(byNm).length) { L.results[what] = { ok: true, status: 200, summary: `кампаний: ${rows}, но расход по артикулам не найден${campTotal ? ` (расход кампаний ${money(campTotal)} без разбивки по товарам)` : ': за период нет затрат или нет статистики'}`, raw: sample }; saveConns(); return; }
     const res = applyApiAllocation(c, what, byNm, from, to);
     L.results[what] = { ok: true, status: 200, summary: `${what === 'ads' ? `кампаний: ${rows}` : `строк отчёта: ${rows}`}, ${label} ${money(res.total)} разложена на ${res.sales} продаж по ${res.products} товарам${res.skipped ? `, без товара или продаж в кабинете: ${res.skipped}` : ''}`, raw: sample || raw(Object.entries(byNm).slice(0, 5)) };
     afterDataChange();

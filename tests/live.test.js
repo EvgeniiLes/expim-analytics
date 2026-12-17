@@ -34,3 +34,22 @@ test('реклама: кампании собираются из групп, р�
   const denied = await live.wbAdSpend('t', { ids: [1], from: 'a', to: 'b', fetchImpl: resp({ title: 'unauthorized' }, 401) });
   assert.equal(denied.ok, false); assert.equal(denied.status, 401);
 });
+
+test('реклама: поддерживаются оба варианта вложенных полей (nm и nms, nmId и nm_id), структура ответа возвращается', async () => {
+  const v1 = [{ advertId: 1, sum: 150, days: [{ apps: [{ nm: [{ nmId: 111, sum: 100 }] }] }] }];
+  const v2 = [{ advertId: 1, sum: 80, days: [{ date: 'x', apps: [{ appType: 1, nms: [{ nm_id: 111, spend: 30 }, { nmId: 222, sum: 50 }] }] }] }];
+  const a = await live.wbAdSpend('t', { ids: [1], from: 'a', to: 'b', fetchImpl: resp(v1) });
+  assert.deepEqual(a.byNm, { 111: 100 });
+  const b = await live.wbAdSpend('t', { ids: [1], from: 'a', to: 'b', fetchImpl: resp(v2) });
+  assert.deepEqual(b.byNm, { 111: 30, 222: 50 });
+  assert.equal(b.campSum, 80); assert.match(b.shape, /nm_id|nmId/);
+  const none = await live.wbAdSpend('t', { ids: [1], from: 'a', to: 'b', fetchImpl: resp([{ advertId: 1, sum: 40, days: [{ apps: [{ views: 5 }] }] }]) });
+  assert.deepEqual(none.byNm, {}); assert.equal(none.campSum, 40, 'расход кампании виден, даже если нет разбивки по товарам');
+});
+
+test('реклама: при отключении старого метода список кампаний берётся из нового', async () => {
+  let n = 0;
+  const f = async () => (n++ === 0 ? resp({ title: 'path not found' }, 404)() : resp({ adverts: [{ id: 5 }, { id: 6 }] })());
+  const c = await live.wbAdCampaigns('t', { fetchImpl: f });
+  assert.deepEqual(c.ids, [5, 6]);
+});

@@ -120,20 +120,37 @@ export async function wbRealization(token, { dateFrom, dateTo, fetchImpl } = {})
 
 // Рекламные кампании кабинета (id) и их расход по артикулам. Нужна категория токена «Продвижение».
 export async function wbAdCampaigns(token, { fetchImpl } = {}) {
-  const r = await call(token, 'advert', '/adv/v1/promotion/count', { fetchImpl });
+  let r = await call(token, 'advert', '/adv/v1/promotion/count', { fetchImpl });
   const ids = [];
-  if (r.ok) for (const g of r.data?.adverts ?? []) for (const a of g.advert_list ?? []) ids.push(a.advertId);
-  return { ...r, ids };
+  if (r.ok) for (const g of r.data?.adverts ?? []) for (const a of g.advert_list ?? []) ids.push(a.advertId ?? a.id);
+  // если WB уберёт метод со счётчиком, берём список кампаний новым методом
+  if (!r.ok && (r.status === 404 || r.status === 410)) {
+    const v2 = await call(token, 'advert', '/api/advert/v2/adverts', { fetchImpl, query: { statuses: '4,7,9,11' } });
+    if (v2.ok) { for (const a of v2.data?.adverts ?? []) ids.push(a.id ?? a.advertId); r = v2; }
+  }
+  return { ...r, ids: [...new Set(ids.filter(Boolean))] };
 }
+
+// Расход по артикулам. Названия вложенных полей в источниках расходятся (nm / nms, nmId / nm_id, sum / spend),
+// поэтому читаем все варианты, а структуру первого ответа возвращаем для диагностики.
 export async function wbAdSpend(token, { ids, from, to, fetchImpl } = {}) {
   const r = await call(token, 'advert', '/adv/v3/fullstats', { fetchImpl, query: { ids: ids.join(','), beginDate: from, endDate: to } });
   const byNm = {};
+  let shape = '';
+  let campSum = 0;
   if (r.ok && Array.isArray(r.data)) {
-    for (const camp of r.data) for (const d of camp.days ?? []) for (const app of d.apps ?? []) for (const nm of app.nm ?? []) {
-      const s = Number(nm.sum) || 0; if (s > 0 && nm.nmId) byNm[nm.nmId] = (byNm[nm.nmId] ?? 0) + s;
+    const first = r.data[0], d0 = first?.days?.[0], a0 = d0?.apps?.[0];
+    const n0 = (a0?.nms ?? a0?.nm ?? [])[0];
+    shape = `кампания: ${Object.keys(first ?? {}).join(', ')}; день: ${Object.keys(d0 ?? {}).join(', ')}; приложение: ${Object.keys(a0 ?? {}).join(', ')}; артикул: ${Object.keys(n0 ?? {}).join(', ') || 'нет вложенного списка артикулов'}`;
+    for (const camp of r.data) {
+      campSum += Number(camp.sum ?? camp.spend) || 0;
+      for (const d of camp.days ?? []) for (const app of d.apps ?? []) for (const nm of app.nms ?? app.nm ?? []) {
+        const s = Number(nm.sum ?? nm.spend) || 0, id = nm.nmId ?? nm.nm_id;
+        if (s > 0 && id) byNm[id] = (byNm[id] ?? 0) + s;
+      }
     }
   }
-  return { ...r, byNm };
+  return { ...r, byNm, shape, campSum };
 }
 
 // Заявки покупателей на возврат (только чтение).
