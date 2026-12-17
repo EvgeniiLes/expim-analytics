@@ -39,3 +39,20 @@ test('повторная загрузка ничего не дублирует, 
   s.decideReturnRequest(s.listReturnRequests({ status: 'pending' })[0].id, 'approved');
   assert.equal(totals(s.report(...ALL)).revenue, 0);
 });
+
+test('стартовая себестоимость: итог = закупка + логистика + прочее, новые продажи подхватываются', async () => {
+  const s = await newStore();
+  const cab = s.addCabinet('С');
+  importWbSales(s, [row({ saleID: 'S1', srid: 'a1' }), row({ saleID: 'S2', srid: 'a2' })], { cabinetId: cab, marketplaceName: 'WB · С', today: '2026-12-17' });
+  s.mpScope = cab;
+  const pid = s.costRows()[0].product_id;
+  assert.equal(s.shortages().length, 2, 'без себестоимости обе продажи без остатка');
+  s.setStartCost(pid, 300 + 50 + 20);
+  assert.equal(s.shortages().length, 0);
+  assert.equal(totals(s.report(...ALL)).cogs, 740, '2 шт. по 370');
+  importWbSales(s, [row({ saleID: 'S3', srid: 'a3', date: '2026-11-25T10:00:00' })], { cabinetId: cab, marketplaceName: 'WB · С', today: '2026-12-17' });
+  assert.equal(s.shortages().length, 1, 'новая продажа сначала без партии');
+  s.refreshStartLots();
+  assert.equal(s.shortages().length, 0);
+  assert.equal(totals(s.report(...ALL)).cogs, 1110, '3 шт. по 370');
+});

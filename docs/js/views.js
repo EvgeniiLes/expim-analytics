@@ -72,6 +72,17 @@ function cabinetStatus(store, state) {
   }).join('');
 }
 
+// Недостачи одним сжатым списком: по товарам, а не по каждой продаже.
+function shortBanner(sh) {
+  const by = new Map();
+  for (const s of sh) { const x = by.get(s.product_id) ?? { name: s.product, miss: 0, sales: 0 }; x.miss += s.missing; x.sales++; by.set(s.product_id, x); }
+  const list = [...by.values()].sort((a, b) => b.miss - a.miss);
+  const top = list.slice(0, 5).map((x) => `${esc(x.name)} — не хватило ${num(x.miss)} шт. (продаж: ${x.sales})`);
+  return `<div class="banner">⚠ Продано больше, чем есть на складе: ${list.length} товаров, ${sh.length} продаж. Себестоимость по ним неполная, прибыль завышена.
+    <ul style="margin:6px 0">${top.map((t) => `<li>${t}</li>`).join('')}</ul>${list.length > 5 ? `<div class="muted">…и ещё ${list.length - 5}.</div>` : ''}
+    <button data-goto="products">Задать себестоимость</button></div>`;
+}
+
 export function overview(ctx) {
   const { store, state } = ctx;
   const A = [state.from, state.to];
@@ -267,11 +278,26 @@ export function products(ctx) {
       tr ? `FBO ${num(tr.fbo, 1)}% · FBS ${num(tr.fbs, 1)}% · DBS ${num(tr.dbs, 1)}%` : '—',
       known.has(String(liveCode === 'ozon' ? c.vendorCode : c.nmId)) ? chip('в учёте', 'good') : `<button class="ghost" data-act="card-add" data-nm="${esc(c.nmId)}">Добавить в учёт</button>`];
   });
-  const noCost = new Map();
-  for (const x of store.shortages()) noCost.set(x.product_id, x.product);
-  const costCard = noCost.size ? `<section class="card" style="margin-bottom:14px"><h2>Себестоимость не задана <small class="muted">${noCost.size} шт.</small></h2>
-      <p class="muted" style="margin:0 0 8px">Продажи пришли без закупок, поэтому прибыль завышена. Укажите закупочную цену за единицу: на проданное количество создастся стартовая партия. Настоящие поступления добавляйте на вкладке «Операции».</p>
-      ${[...noCost].map(([pid, name]) => `<form class="f cost-row" id="f-cost"><input type="hidden" name="product" value="${pid}"><input type="hidden" name="cab" value="${store.mpScope ?? 1}"><b>${esc(name)}</b><input name="price" type="number" min="0.01" step="0.01" required placeholder="Закупка за 1 шт., ₽" aria-label="Закупочная цена ${esc(name)}"><button>Задать</button></form>`).join('')}</section>` : '';
+  const crows = store.costRows();
+  const noCostN = crows.filter((r) => r.sold > 0 && !r.real_lots && r.start_cost == null).length;
+  const costTable = crows.map((r) => {
+    const saved = store.getSetting(`cost:${r.product_id}`, null) ?? {};
+    const has = r.real_lots > 0;
+    const inp = (name, v) => `<input name="${name}" form="cf-${r.product_id}" type="number" min="0" step="0.01" value="${v ?? ''}" placeholder="0" ${has ? 'disabled' : ''} aria-label="${name} ${esc(r.name)}">`;
+    const startPurchase = saved.purchase ?? (r.start_cost != null && !saved.logistics && !saved.other ? r.start_cost : '');
+    return `<tr data-costrow><td><b>${esc(r.name)}</b><br><small class="muted">${esc(r.sku)}</small></td><td>${num(r.sold)}</td>
+      <td>${inp('purchase', startPurchase)}</td><td>${inp('logistics', saved.logistics)}</td><td>${inp('other', saved.other)}</td>
+      <td><b data-total>${r.start_cost != null ? money(r.start_cost) : '—'}</b></td>
+      <td>${has ? '<small class="muted">есть закупки: считается по ним (вкладка «Операции»)</small>' : `<form id="cf-${r.product_id}" data-cost="1" class="inline"><input type="hidden" name="product" value="${r.product_id}"><button>Сохранить</button></form>`}</td></tr>`;
+  });
+  const costCard = crows.length ? `<section class="card" style="margin-bottom:14px">
+    <div class="card-head"><div><h2 style="margin:0">Себестоимость товаров ${noCostN ? `<small class="neg">не задана у ${noCostN}</small>` : ''}</h2>
+      <p class="muted" style="margin:4px 0 0">Итоговая себестоимость единицы = закупка + логистика до склада + прочие расходы (упаковка, маркировка, брак). Сумма считается сразу при вводе. На проданное количество создаётся стартовая партия, дальше FIFO считает прибыль. Реальные поступления добавляйте на вкладке «Операции»: тогда товар считается по ним.</p></div>
+      <div class="actions"><button class="ghost" data-act="cost-template">Скачать шаблон файла</button>
+        <label class="filebtn">Загрузить файл (CSV)<input type="file" accept=".csv,.txt" data-costfile hidden></label></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Товар</th><th>Продано, шт.</th><th>Закупка, ₽</th><th>Логистика, ₽</th><th>Прочее, ₽</th><th>Итого за шт.</th><th></th></tr></thead>
+      <tbody>${costTable.join('')}</tbody></table></div>
+    <p class="muted" style="margin:8px 0 0">Файл: колонки <code>артикул; закупка; логистика; прочее</code> (или <code>артикул; себестоимость</code>). Артикул — артикул продавца, ID на площадке или название. Разделитель — точка с запятой, запятая или табуляция.</p></section>` : '';
   return `
     ${costCard}
     <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
@@ -307,7 +333,7 @@ export function stock(ctx) {
       <td><input type="number" min="0" step="1" value="${p.safety_days}" data-param="safety_days" data-p="${p.product_id}" aria-label="Страховой запас"></td>
       <td><input type="number" min="1" step="1" value="${p.cover_days}" data-param="cover_days" data-p="${p.product_id}" aria-label="Горизонт заказа"></td></tr>`).join('');
   return `
-    ${sh.length ? `<div class="banner">⚠ Продажи без полного остатка: ${sh.map((s) => `${day(s.date)} ${esc(s.product)} (${esc(s.marketplace)}), не хватило ${s.missing} из ${s.qty} шт.`).join('; ')}.</div>` : ''}
+    ${sh.length ? shortBanner(sh) : ''}
     <section class="card" style="margin-bottom:14px"><h2>Когда и сколько заказывать <small class="muted">(на ${day(state.asOf)})</small></h2>
       <p class="muted">Скорость — чистые продажи (за вычетом возвратов) за 30 дней. Дата заказа = дата, когда товар закончится, минус срок поставки и страховой запас.
       Количество = скорость × (срок поставки + запас + горизонт заказа) − остаток − заказанное и ещё не пришедшее (из ERP).</p>

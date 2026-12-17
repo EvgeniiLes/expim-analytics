@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.15';
+const BUILD = '2026-12-17.16';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -173,6 +173,12 @@ function bind() {
   const app = $('#app');
   app.addEventListener('click', onAppClick);
   app.addEventListener('change', onWbFile);
+  app.addEventListener('input', (e) => {
+    const tr = e.target.closest?.('tr[data-costrow]');
+    if (!tr) return;
+    const n = (name) => Math.max(0, Number(String(tr.querySelector(`[name=${name}]`)?.value ?? '').replace(',', '.')) || 0);
+    tr.querySelector('[data-total]').textContent = money(n('purchase') + n('logistics') + n('other'));
+  });
   app.addEventListener('submit', onAppSubmit);
   app.addEventListener('change', onAppChange);
   $('#drill').addEventListener('click', (e) => { if (e.target.id === 'drill') e.target.close(); });
@@ -259,6 +265,12 @@ async function act(btn) {
     case 'conn-run': await connRun(v.id, v.what); break;
     case 'conn-sync': await syncConnection(v.id, { force: true }); break;
     case 'diag': state.diag = diagnostics(); try { await navigator.clipboard.writeText(state.diag); toast('Диагностика скопирована, её можно вставить в чат'); } catch { toast('Диагностика показана на странице'); } render(); break;
+    case 'cost-template': {
+      const rows = store.costRows().map((r) => { const s = store.getSetting(`cost:${r.product_id}`, null) ?? {}; return `${r.sku};${s.purchase ?? r.start_cost ?? ''};${s.logistics ?? ''};${s.other ?? ''}`; });
+      const blob = new Blob(['\uFEFFартикул;закупка;логистика;прочее\n' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'себестоимость.csv' });
+      a.click(); URL.revokeObjectURL(a.href); break;
+    }
     case 'conn-sync-all': for (const c of state.conns) await syncConnection(c.id, { force: true }); break;
     case 'goto-live': $('#dataset').value = 'live'; $('#dataset').dispatchEvent(new Event('change')); break;
     case 'cabinet-delete': {
@@ -330,15 +342,15 @@ function onAppSubmit(e) {
     syncConnection(state.conns[state.conns.length - 1].id);
     return;
   }
-  if (f.id === 'f-cost') {
-    const price = +v.price, pid = +v.product;
-    if (!(price > 0)) { toast('Введите закупочную цену больше нуля'); return; }
-    // По кабинету отдельная партия: у каждого кабинета свой склад.
-    const per = store.all('SELECT m.cabinet_id AS cab, SUM(s.qty) AS q, MIN(s.date) AS d FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE s.product_id = :p GROUP BY m.cabinet_id', { p: pid });
-    if (!per.length) { toast('По этому товару ещё нет продаж'); return; }
-    for (const s of per) store.upsertPurchase({ source: 'start-cost', externalId: `start-${pid}-${s.cab}`, productId: pid, date: s.d, qty: s.q, unitCost: price, cabinetId: s.cab });
+  if (f.dataset.cost) {
+    const n = (x) => Math.max(0, Number(String(x ?? '').replace(',', '.')) || 0);
+    const parts = { purchase: n(v.purchase), logistics: n(v.logistics), other: n(v.other) };
+    const total = parts.purchase + parts.logistics + parts.other;
+    if (!(total > 0)) { toast('Введите закупку, логистику или прочие расходы: итог должен быть больше нуля'); return; }
+    if (!store.setStartCost(+v.product, total)) { toast('По этому товару ещё нет продаж'); return; }
+    store.setSetting(`cost:${v.product}`, parts);
     afterDataChange();
-    toast('Себестоимость задана: прибыль пересчитана. Настоящие закупки добавляйте на вкладке «Операции».');
+    toast(`Себестоимость ${money(total)} за штуку сохранена, прибыль пересчитана.`);
     return;
   }
   const err = f.querySelector('.err');
@@ -419,7 +431,47 @@ function render() {
 
 // ───────────── кабинет, возвраты, боевые подключения ─────────────
 // Загрузка файла продаж WB, выгруженного скриптом scripts/wb-pull.mjs.
+// Файл себестоимости: артикул; закупка; логистика; прочее (или одна колонка «себестоимость»).
+function parseCostFile(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim());
+  if (lines.length < 2) throw new Error('в файле нет строк с товарами');
+  const sep = [';', '\t', ','].reduce((a, b) => (lines[0].split(b).length > lines[0].split(a).length ? b : a));
+  const num = (x) => Number(String(x ?? '').replace(/\s/g, '').replace(',', '.')) || 0;
+  const head = lines[0].split(sep).map((h) => h.trim().toLowerCase());
+  const col = (re) => head.findIndex((h) => re.test(h));
+  const ix = { key: col(/артикул|sku|код|nm|id|назван|товар/), buy: col(/закуп|цена/), log: col(/логист|достав/), other: col(/проч|упаков|расход|друг/), total: col(/себестоим|итог/) };
+  if (ix.key < 0 || (ix.buy < 0 && ix.total < 0)) throw new Error('нужны колонки «артикул» и «закупка» (или «себестоимость»)');
+  return lines.slice(1).map((l) => {
+    const c = l.split(sep);
+    const total = ix.total >= 0 ? num(c[ix.total]) : 0;
+    const parts = { purchase: ix.buy >= 0 ? num(c[ix.buy]) : total, logistics: ix.log >= 0 ? num(c[ix.log]) : 0, other: ix.other >= 0 ? num(c[ix.other]) : 0 };
+    if (ix.buy < 0 || (total && !parts.purchase)) parts.purchase = Math.max(0, total - parts.logistics - parts.other);
+    return { key: String(c[ix.key] ?? '').trim(), parts };
+  }).filter((r) => r.key);
+}
+function applyCostFile(text) {
+  const rows = parseCostFile(text);
+  const prods = store.all('SELECT p.id, p.sku, p.name, GROUP_CONCAT(li.external_id) AS ext FROM products p LEFT JOIN listings li ON li.product_id = p.id GROUP BY p.id');
+  const find = (k) => { const q = k.toLowerCase(); return prods.find((p) => p.sku?.toLowerCase() === q) ?? prods.find((p) => String(p.ext ?? '').split(',').includes(k)) ?? prods.find((p) => p.name?.toLowerCase() === q); };
+  let ok = 0; const miss = [];
+  for (const r of rows) {
+    const p = find(r.key), total = r.parts.purchase + r.parts.logistics + r.parts.other;
+    if (!p || !(total > 0) || !store.setStartCost(p.id, total)) { miss.push(r.key); continue; }
+    store.setSetting(`cost:${p.id}`, r.parts); ok++;
+  }
+  return { ok, miss };
+}
 async function onWbFile(e) {
+  const cf = e.target.closest?.('input[data-costfile]');
+  if (cf?.files?.[0]) {
+    try {
+      const r = applyCostFile(await cf.files[0].text());
+      afterDataChange();
+      toast(`Себестоимость загружена: товаров ${r.ok}${r.miss.length ? `; не найдено или без продаж: ${r.miss.length} (${r.miss.slice(0, 5).join(', ')}${r.miss.length > 5 ? '…' : ''})` : ''}`);
+    } catch (err) { toast(`Файл не загружен: ${err.message}`); }
+    cf.value = '';
+    return;
+  }
   const el = e.target.closest?.('input[data-wbfile]');
   if (!el || !el.files?.[0]) return;
   const cab = +el.dataset.cab;
@@ -428,6 +480,7 @@ async function onWbFile(e) {
     if (!Array.isArray(rows)) throw new Error('в файле нет списка продаж');
     const today = new Date().toISOString().slice(0, 10);
     const imp = importWbSales(store, rows, { cabinetId: cab, marketplaceName: mpName('WB', cab), today });
+    store.refreshStartLots();
     persist();
     state.cabinet = String(cab); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet();
     state.preset = 'all'; state.tab = 'overview';
@@ -562,6 +615,7 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
     let sum = '';
     if (r.ok) {
       const imp = importWbSales(store, r.items, { cabinetId: c.cabinetId, marketplaceName: mpName('WB', c.cabinetId), today });
+      store.refreshStartLots();
       persist();
       sum = `получено строк ${imp.received}: новых продаж ${imp.sales}, обновлено ${imp.updated}, без изменений ${imp.unchanged}, возвратов ${imp.returns}, заявок на возврат ${imp.requests}, создано товаров ${imp.products}, пропущено ${imp.skipped}, возврат без продажи в периоде ${imp.unmapped}`;
       L.results.sales = { ok: true, status: r.status, summary: sum, raw: raw(r.items.slice(0, 2)) };

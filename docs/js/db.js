@@ -207,6 +207,25 @@ export class Store {
     return this.one(`SELECT MIN(d) AS min, MAX(d) AS max FROM (
         SELECT date AS d FROM purchase_lots UNION ALL SELECT date FROM sales UNION ALL SELECT date FROM returns)`);
   }
+  // Товары выбранного кабинета для таблицы себестоимости: сколько продано, есть ли настоящие закупки, какая стартовая цена.
+  costRows() {
+    return this.all(`SELECT p.id AS product_id, p.name, p.sku,
+        COALESCE((SELECT SUM(s.qty) FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE s.product_id = p.id AND (:c IS NULL OR m.cabinet_id = :c)), 0) AS sold,
+        (SELECT COUNT(*) FROM purchase_lots l WHERE l.product_id = p.id AND l.source <> 'start-cost' AND (:c IS NULL OR l.cabinet_id = :c)) AS real_lots,
+        (SELECT unit_cost FROM purchase_lots l WHERE l.product_id = p.id AND l.source = 'start-cost' AND (:c IS NULL OR l.cabinet_id = :c) ORDER BY l.id LIMIT 1) AS start_cost
+      FROM products p
+      WHERE p.id IN (SELECT li.product_id FROM listings li JOIN marketplaces m ON m.id = li.marketplace_id WHERE (:c IS NULL OR m.cabinet_id = :c)) OR sold > 0
+      ORDER BY (real_lots = 0 AND start_cost IS NULL AND sold > 0) DESC, p.name`, { c: this.mpScope });
+  }
+  // Стартовая партия по цене себестоимости: на проданное количество; пересчитывается, когда приходят новые продажи.
+  setStartCost(productId, unitCost) {
+    const per = this.all('SELECT m.cabinet_id AS cab, SUM(s.qty) AS q, MIN(s.date) AS d FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE s.product_id = :p GROUP BY m.cabinet_id', { p: productId });
+    for (const s of per) this.upsertPurchase({ source: 'start-cost', externalId: `start-${productId}-${s.cab}`, productId, date: s.d, qty: s.q, unitCost, cabinetId: s.cab });
+    return per.length;
+  }
+  refreshStartLots() {
+    for (const l of this.all("SELECT product_id, unit_cost FROM purchase_lots WHERE source = 'start-cost' GROUP BY product_id")) this.setStartCost(l.product_id, l.unit_cost);
+  }
   // Продажи, на которые не хватило товара: себестоимость по ним занижена.
   shortages() {
     return this.all(
