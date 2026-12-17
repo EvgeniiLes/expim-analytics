@@ -632,7 +632,7 @@ export function api(ctx) {
     const rows = [...demo, ...own.map(connRow)];
     return `<div class="cab-card"><div class="card-head"><h3 style="margin:0">${esc(cab.name)}${String(store.mpScope) === String(cab.id) ? ' <span class="chip good">выбран</span>' : ''}</h3>
         <div class="actions" style="margin:0">${cab.id !== 1 ? `<button class="danger" data-act="cabinet-delete" data-id="${cab.id}">Удалить кабинет</button>` : ''}</div></div>
-      ${own.some((c) => c.marketplace === 'wb') ? '<p class="muted" style="margin:6px 0">После добавления подключения всё загружается само (и затем каждые 15 минут, пока страница открыта). Глубина продаж WB: <select id="wb-days" style="width:auto"><option value="30">30 дней</option><option value="90" selected>90 дней</option><option value="180">180 дней</option><option value="365">365 дней</option></select> (нужна категория токена «Статистика», WB отдаёт не чаще раза в минуту)</p>' : ''}
+      ${own.some((c) => c.marketplace === 'wb') ? '<p class="muted" style="margin:6px 0">После добавления подключения всё загружается само (и затем каждые 30 минут, пока страница открыта; логистика и реклама раз в 6 часов). Глубина продаж WB: <select id="wb-days" style="width:auto"><option value="30">30 дней</option><option value="90" selected>90 дней</option><option value="180">180 дней</option><option value="365">365 дней</option></select> (нужна категория токена «Статистика», WB отдаёт не чаще раза в минуту)</p>' : ''}
       ${rows.length ? table(['Площадка', 'Режим', 'Ключ', 'Статус', 'Действия'], rows) : '<p class="muted">Подключений нет. Добавьте Wildberries или Ozon.</p>'}
       ${own.some((c) => c.marketplace === 'wb') ? `<p class="muted" style="margin:8px 0">Если продажи упираются в лимит WB: выгрузите их скриптом <code>node scripts/wb-pull.mjs 90</code> (он сам ждёт, сколько просит WB) и загрузите файл: <input type="file" accept=".json" data-wbfile data-cab="${cab.id}" aria-label="Файл продаж WB"></p>` : ''}
       <form class="f f-conn" id="f-conn" data-cab="${cab.id}">
@@ -651,7 +651,7 @@ export function api(ctx) {
     Используйте ключи <b>только на чтение</b>; записывающих запросов (ответ на отзыв, решение по возврату) в демо нет намеренно.</div>
     ${state.dataset !== 'live' ? '<div class="banner info">Реальные кабинеты (токены WB и Ozon) работают в наборе данных <b>«Мои данные»</b>. Сейчас открыт демонстрационный набор. <button data-act="goto-live">Перейти к моим данным</button></div>' : `
     <section class="card" style="margin-bottom:14px"><h2>Кабинеты магазинов</h2>
-      <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений WB в кабинет загружаются карточки, тарифы, отзывы, продажи и возвраты; закупки для себестоимости добавляются вручную на вкладке «Операции» (или приходят из учётной системы).</p>
+      <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений WB в кабинет загружаются карточки, тарифы, отзывы, продажи и возвраты; логистика и реклама тоже приходят по API; себестоимость задаётся на вкладке «Товары» (калькулятор или файл) либо закупками на вкладке «Операции».</p>
       ${store.cabinets().map(cabCard).join('')}
       <form class="f" id="f-cabinet" style="margin-top:14px"><div class="row" style="grid-template-columns:2fr 1fr"><label>Новый кабинет<input name="name" required placeholder="Например, ИП Иванов"></label><button>Создать кабинет</button></div></form></section>
     ${liveCard}${reqLogCard(state)}`}
@@ -711,3 +711,4 @@ export function ai(ctx) {
 }
 
 export { PRESETS, COMPARE };
+

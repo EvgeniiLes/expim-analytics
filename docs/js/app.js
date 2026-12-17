@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.8';
+const BUILD = '2026-12-18.9';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -698,7 +698,7 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
       state.cabinet = String(c.cabinetId); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet();
       state.preset = 'all'; state.tab = imp.sales + imp.updated + imp.unchanged ? 'overview' : state.tab;
       saveConns(); afterDataChange();
-      toast(imp.received ? 'Продажи загружены в кабинет. Себестоимость появится после добавления закупок.' : 'WB не вернул продаж за выбранный период');
+      toast(imp.received ? 'Продажи загружены в кабинет. Задайте себестоимость на вкладке «Товары»: без неё прибыль завышена.' : 'WB не вернул продаж за выбранный период');
       return;
     }
     L.results.sales = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ' Для продаж нужна категория токена «Статистика».' : ''), raw: raw(r.data ?? r.error) };
@@ -820,9 +820,9 @@ function addCard(nm) {
 // Полная загрузка по подключению. У каждого метода своё расписание: после успеха следующий запуск
 // по сроку, после 429 пауза растёт (65 с, 130 с, 260 с… до 20 минут, либо сколько просит WB).
 const WB_STEPS = [
-  { name: 'cards', every: 15 * 60e3, run: 'catalog', part: 'cards' },
-  { name: 'sales', every: 15 * 60e3, run: 'sales' },
-  { name: 'feedbacks', every: 10 * 60e3, run: 'feedbacks' },
+  { name: 'cards', every: 30 * 60e3, run: 'catalog', part: 'cards' },
+  { name: 'sales', every: 30 * 60e3, run: 'sales' },
+  { name: 'feedbacks', every: 30 * 60e3, run: 'feedbacks' },
   { name: 'logistics', every: 6 * 3600e3, run: 'logistics' },
   { name: 'ads', every: 6 * 3600e3, run: 'ads' },
   { name: 'tariffs', every: 24 * 3600e3, run: 'catalog', part: 'tariffs' },
@@ -1001,4 +1001,5 @@ boot().catch((e) => {
   $('#app').innerHTML = `<p class="pad neg">Не удалось запустить: ${esc(e.message)}. Откройте страницу через сервер (npm start), а не как файл.</p>`;
   console.error(e);
 });
+
 
