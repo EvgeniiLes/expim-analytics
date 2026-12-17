@@ -14,6 +14,7 @@ const HOSTS = {
   ozon: 'https://api-seller.ozon.ru',
   statistics: 'https://statistics-api.wildberries.ru',
   advert: 'https://advert-api.wildberries.ru',
+  finance: 'https://finance-api.wildberries.ru',
 };
 
 // Пауза между запросами к одному хосту: WB режет частые обращения (429).
@@ -94,13 +95,27 @@ export async function wbSales(token, { dateFrom, fetchImpl } = {}) {
   return { ...r, items: r.ok && Array.isArray(r.data) ? r.data : [] };
 }
 
-// Отчёт о реализации: строки с delivery_rub — это логистика WB. Нужна категория токена «Статистика», лимит 1 запрос в минуту.
+// Отчёт о реализации. Старый метод statistics-api (v5) WB отключил (ответ 404), теперь это
+// POST finance-api /api/finance/v1/sales-reports/detailed: поля в camelCase, деньги строками, лимит 1 запрос в минуту.
+// Название поля с логистикой в источнике не подтверждено, поэтому ищем его среди вероятных (deliveryRub и похожие)
+// и в диагностику выводим список реальных полей.
+const money = (v) => Number(String(v ?? '').replace(/\s/g, '').replace(',', '.')) || 0;
+export const logisticsKey = (row) => {
+  if (!row) return null;
+  const keys = Object.keys(row);
+  return ['deliveryRub', 'delivery_rub', 'deliveryAmount', 'logisticsAmount'].find((k) => k in row)
+    ?? keys.find((k) => /deliv.*(rub|sum|cost|amount)|logist.*(rub|sum|cost|amount)/i.test(k) && !/count|qty|method|date|dt|id$/i.test(k)) ?? null;
+};
 export async function wbRealization(token, { dateFrom, dateTo, fetchImpl } = {}) {
-  const r = await call(token, 'statistics', '/api/v5/supplier/reportDetailByPeriod', { fetchImpl, query: { dateFrom, dateTo, limit: 100000, rrdid: 0 } });
-  const items = r.ok && Array.isArray(r.data) ? r.data : [];
+  const r = await call(token, 'finance', '/api/finance/v1/sales-reports/detailed', { method: 'POST', fetchImpl, body: { dateFrom, dateTo, limit: 100000, rrdId: 0, period: 'weekly' } });
+  const items = r.ok ? (Array.isArray(r.data) ? r.data : r.data?.data ?? r.data?.items ?? []) : [];
+  const key = logisticsKey(items.find((x) => logisticsKey(x)));
   const logByNm = {};
-  for (const x of items) { const d = Number(x.delivery_rub) || 0; if (d > 0 && x.nm_id) logByNm[x.nm_id] = (logByNm[x.nm_id] ?? 0) + d; }
-  return { ...r, items, logByNm };
+  for (const x of items) {
+    const d = key ? money(x[key]) : 0, nm = x.nmId ?? x.nm_id;
+    if (d > 0 && nm) logByNm[nm] = (logByNm[nm] ?? 0) + d;
+  }
+  return { ...r, items, logByNm, logKey: key };
 }
 
 // Рекламные кампании кабинета (id) и их расход по артикулам. Нужна категория токена «Продвижение».

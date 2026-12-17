@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.2';
+const BUILD = '2026-12-18.3';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -701,9 +701,9 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
       if (!r.ok) { fail(r); saveConns(); return; }
       byNm = r.logByNm; rows = r.items.length;
       // Для диагностики: какие поля реально прислал WB (без персональных данных), и сколько строк с логистикой.
-      const withLog = r.items.filter((x) => Number(x.delivery_rub) > 0).length;
-      if (!withLog) { L.results[what] = { ok: true, status: 200, summary: `в отчёте о реализации за ${from} — ${to} ${r.items.length ? `${r.items.length} строк, но ни в одной нет логистики (delivery_rub = 0)` : 'нет строк: отчёт за этот период ещё не сформирован WB (выходит с задержкой в несколько дней) или токену не хватает категории «Статистика»'}`, raw: `поля первой строки: ${Object.keys(r.items[0] ?? {}).join(', ') || 'нет строк'}` }; saveConns(); return; }
-      sample = `строк с delivery_rub>0: ${withLog}; поля первой строки: ${Object.keys(r.items[0] ?? {}).join(', ') || 'нет строк'}; операции: ${[...new Set(r.items.map((x) => x.supplier_oper_name))].slice(0, 8).join(' | ')}`;
+      const withLog = Object.keys(r.logByNm).length ? r.items.filter((x) => live.logisticsKey(x) && Number(String(x[live.logisticsKey(x)]).replace(',', '.')) > 0).length : 0;
+      if (!withLog) { L.results[what] = { ok: true, status: 200, summary: `в отчёте о реализации за ${from} — ${to} ${r.items.length ? `${r.items.length} строк, но ни в одной нет логистики` : 'нет строк: отчёт за этот период ещё не сформирован WB (выходит с задержкой в несколько дней) или токену не хватает категории «Статистика»'}`, raw: `поле логистики: ${r.logKey ?? 'НЕ НАЙДЕНО'}; поля первой строки: ${Object.keys(r.items[0] ?? {}).join(', ') || 'нет строк'}` }; saveConns(); return; }
+      sample = `поле логистики: ${r.logKey ?? 'НЕ НАЙДЕНО'}; строк с логистикой: ${withLog}; поля первой строки: ${Object.keys(r.items[0] ?? {}).join(', ') || 'нет строк'}; операции: ${[...new Set(r.items.map((x) => x.supplier_oper_name))].slice(0, 8).join(' | ')}`;
     } else {
       const camps = await live.wbAdCampaigns(c.token);
       if (!camps.ok) { fail(camps); saveConns(); return; }
