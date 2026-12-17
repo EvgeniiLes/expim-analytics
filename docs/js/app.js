@@ -403,6 +403,13 @@ function decideReturn(id, decision) {
 
 function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conns)); }
 
+// Понятное описание ошибки площадки: статус, текст от WB и подсказка по правам.
+function errText(r) {
+  const d = typeof r.data === 'object' && r.data ? (r.data.detail || r.data.title || r.data.message || r.data.errorText || '') : String(r.data ?? '').slice(0, 160);
+  const hint = r.status === 401 ? ' Токен не принят или нет права на эту категорию.' : r.status === 403 ? ' У токена нет доступа к этой категории: выдайте её в кабинете WB.' : r.status === 429 ? ' Слишком частые запросы, повторите через минуту.' : r.status === 0 ? ' Нет ответа: сеть, VPN или блокировщик.' : '';
+  return `${r.status || 'нет ответа'}${d ? ' · ' + d : ''}.${hint}`;
+}
+
 async function connRun(id, what) {
   const c = state.conns.find((x) => x.id === id);
   if (!c) return;
@@ -416,13 +423,14 @@ async function connRun(id, what) {
   if (what === 'ping') {
     const r = await live.wbPing(c.token);
     c.check = { ok: r.ok, status: r.status, at: stamp() };
-    L.results.ping = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? 'WB отвечает, токен принят' : r.status === 401 ? 'токен не принят (401)' : r.status === 0 ? 'нет ответа от WB (сеть/блокировка)' : `ответ ${r.status}`, raw: raw(r.data ?? r.error) };
+    L.results.ping = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? 'WB отвечает, токен принят' : errText(r), raw: raw(r.data ?? r.error) };
   } else if (what === 'catalog') {
     const [t, k] = await Promise.all([live.wbTariffs(c.token), live.wbCards(c.token)]);
     L.tariffs = t.ok ? t.items : null; L.cards = k.ok ? k.items : null;
-    L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}` : `ответ ${t.status}`, raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
-    L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}` : `ответ ${k.status}`, raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
+    L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}` : errText(t), raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
+    L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}${k.items.length ? '' : ' (в кабинете нет карточек или токен видит другой кабинет)'}` : errText(k), raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
     c.check = { ok: t.ok || k.ok, status: k.status || t.status, at: stamp() };
+    if (!k.ok) toast(`Карточки не загружены: ${errText(k)}`);
     if (k.ok) { state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}. Открыта вкладка «Товары».`); saveConns(); render(); return; }
   } else if (what === 'feedbacks') {
     const r = await live.wbFeedbacks(c.token);
@@ -441,12 +449,13 @@ async function connRun(id, what) {
       if (added) { persist(); }
       imp = `, в кабинет загружено ${added}, не сопоставлено с товарами ${skipped} (добавьте карточки на вкладке «Товары»)`;
     }
-    L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}${imp}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
+    L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}${imp}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
   } else if (what === 'claims') {
     const r = await live.wbClaims(c.token);
-    L.results.claims = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `заявок на возврат: ${r.items.length}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 2) : r.data ?? r.error) };
+    L.results.claims = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `заявок на возврат: ${r.items.length}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 2) : r.data ?? r.error) };
   }
   saveConns(); render(); toast('Готово');
+  document.querySelector('#live-results')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 const mpName = (label, cabinetId) => (cabinetId === 1 ? label : `${label} · ${store.cabinets().find((c) => c.id === cabinetId)?.name ?? cabinetId}`);

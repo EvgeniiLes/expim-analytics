@@ -495,7 +495,7 @@ export function api(ctx) {
       <button data-sync="backdated" class="ghost">Правка задним числом + возврат</button></div>`;
 
   const live = state.live;
-  const liveCard = live ? `<section class="card" style="margin-bottom:14px"><h2>Ответы боевого API: ${esc(live.name)}</h2>
+  const liveCard = live ? `<section class="card" id="live-results" style="margin-bottom:14px"><h2>Ответы боевого API: ${esc(live.name)}</h2>
       <p class="muted">Только чтение. Если ответ не тот, что ожидается (другой статус или формат), он виден здесь целиком, по нему можно быстро поправить интеграцию.</p>
       ${Object.entries(live.results).map(([k, v]) => `<details open><summary><b>${esc(k)}</b> · ${v.ok ? '<span class="pos">ок</span>' : `<span class="neg">ошибка ${v.status || esc(v.error ?? '')}</span>`} · ${esc(v.summary ?? '')}</summary>
         <pre class="sql">${esc(v.raw ?? '')}</pre></details>`).join('')}</section>` : '';
