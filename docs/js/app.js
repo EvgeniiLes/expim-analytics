@@ -14,6 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
+const BUILD = '2026-12-17.5';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -242,6 +243,7 @@ async function act(btn) {
     }
     case 'conn-run': await connRun(v.id, v.what); break;
     case 'conn-sync': await syncConnection(v.id); break;
+    case 'conn-sync-all': for (const c of state.conns) await syncConnection(c.id); break;
     case 'goto-live': $('#dataset').value = 'live'; $('#dataset').dispatchEvent(new Event('change')); break;
     case 'cabinet-delete': {
       if (!confirm('Удалить кабинет и его подключения (токены удалятся из этого браузера)?')) break;
@@ -382,7 +384,8 @@ function render() {
     $('#app').innerHTML = views[state.tab](ctx());
   } catch (e) {
     console.error(e);
-    $('#app').innerHTML = `<p class="pad neg">Ошибка отрисовки: ${esc(e.message)}</p>`;
+    const where = String(e.stack ?? '').split('\n').slice(1, 4).map((l) => l.replace(/https?:\/\/[^/]+\/[^/]+\//, '').trim()).join('<br>');
+    $('#app').innerHTML = `<div class="pad"><p class="neg">Ошибка отрисовки вкладки «${esc(state.tab)}»: ${esc(e.message)}</p><p class="muted">Где: <code>${where}</code></p><p class="muted">Версия: ${BUILD}. Если версия не последняя, нажмите Ctrl+F5.</p><button data-act="conn-sync-all">Загрузить из API заново</button></div>`;
   }
   if (state.tab === 'ai') renderChat();
 }
