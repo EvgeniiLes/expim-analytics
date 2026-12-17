@@ -13,7 +13,7 @@ test('кабинеты: данные изолированы, «все» = сум
   const cab2 = s.addCabinet('Магазин 2');
   const wb2 = s.ensureMarketplace('wb', 'WB · Магазин 2', cab2);
   const prod = s.one('SELECT id FROM products ORDER BY id LIMIT 1').id;
-  s.upsertPurchase({ source: 'erp', externalId: 'P-X', productId: prod, date: '2026-11-01', qty: 10, unitCost: 100 });
+  s.upsertPurchase({ source: 'erp', externalId: 'P-X', productId: prod, date: '2026-11-01', qty: 10, unitCost: 100, cabinetId: cab2 });
   s.upsertSale({ source: 'wb2', externalId: 'S1', productId: prod, marketplaceId: wb2, date: '2026-12-09', qty: 2, unitPrice: 500 });
   const sumAll = totals(s.report(...ALL));
   s.mpScope = cab2; const c2 = totals(s.report(...ALL));
@@ -25,6 +25,15 @@ test('кабинеты: данные изолированы, «все» = сум
   assert.equal(all0.revenue, 6900);
   s.mpScope = cab2;
   assert.equal(s.series({ from: ALL[0], to: ALL[1], bucket: 'month' }).reduce((x, r) => x + r.revenue, 0), 1000);
+  assert.equal(s.stock('2026-12-31').reduce((x, r) => x + r.remaining, 0), 8, 'склад кабинета: 10 пришло, 2 продано');
+  assert.equal(s.shortages().length, 0);
+  s.mpScope = 1;
+  assert.ok(s.stock('2026-12-31').every((r) => r.cabinet_id === 1), 'в демо-кабинете нет партий нового кабинета');
+  assert.equal(totals(s.report(...ALL)).revenue, all0.revenue);
+  s.mpScope = null;
+  const emptyCab = s.addCabinet('Пустой склад');
+  s.mpScope = emptyCab;
+  assert.equal(s.stock('2026-12-31').length, 0, 'у нового кабинета остатков нет');
   s.mpScope = null;
 });
 

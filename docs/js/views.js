@@ -60,7 +60,7 @@ export function overview(ctx) {
     insights.push(`Самая крупная статья расходов — ${LABEL[biggest[0]].toLowerCase()} (${money(biggest[1])}, ${pct(biggest[1] / t.expenses)} расходов)${topExp ? `; дороже всего обходится ${esc(topExp.marketplace)}: ${money(topExp.expenses)}, ${pct(topExp.expenses / (topExp.revenue || 1))} его выручки` : ''}.`);
   } else insights.push('За выбранный период продаж нет.');
   if (cmpEmpty) insights.push('За период сравнения в данных нет операций, поэтому сравнение не показано.');
-  insights.push(`В товарных остатках на ${day(state.to)} заморожено <b>${money(st.value)}</b> (${num(st.qty)} шт.).`);
+  insights.push(st.qty ? `В товарных остатках на ${day(state.to)} заморожено <b>${money(st.value)}</b> (${num(st.qty)} шт.).` : `На ${day(state.to)} остатков на складе нет.`);
 
   const kpi = (label, value, attrs, hint, cls = '', d = '') =>
     `<button class="kpi" ${attrs}><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="hint">${hint}</div>${d ? `<div class="hint">${d}</div>` : ''}</button>`;
@@ -112,7 +112,7 @@ function forecastCard(store, state) {
     i.coverDays === null ? '—' : `${num(Math.floor(i.coverDays))} дн.`, i.orderBy ? day(i.orderBy) : '—',
     money(i.revenue), money(i.profit), i.lostRevenue > 0 ? `<span class="neg">−${money(i.lostRevenue)}</span>` : '—', chip(REORDER_LABEL[i.status], STATUS_CLS[i.status])]);
   return `<section class="card" style="margin-bottom:14px">
-    <div class="card-head"><h2>Остатки и прогноз на 30 дней <small class="muted">склад целиком, на ${day(state.asOf)}</small></h2>
+    <div class="card-head"><h2>Остатки и прогноз на 30 дней <small class="muted">на ${day(state.asOf)}</small></h2>
       <button class="ghost" data-goto="stock">Полный план закупок</button></div>
     <div class="grid kpis">
       <div class="kpi static"><div class="label">Прогноз выручки</div><div class="value">${money(f.revenue)}</div><div class="hint">при текущей скорости продаж</div></div>
@@ -121,7 +121,7 @@ function forecastCard(store, state) {
       <div class="kpi static"><div class="label">Заказать срочно</div><div class="value ${f.urgent ? 'neg' : ''}">${f.urgent} из ${f.items.length}</div><div class="hint">срок заказа уже наступил</div></div>
     </div>
     ${table(['Товар', 'Остаток', 'Хватит на', 'Заказать до', 'Прогноз выручки', 'Прогноз прибыли', 'Недопродажи', 'Статус'], rows)}
-    <p class="muted" style="margin:6px 0 0">Оценка по текущей скорости продаж без сезонности и акций. Остатки и закупки считаются по складу целиком, независимо от выбранного кабинета.</p></section>`;
+    <p class="muted" style="margin:6px 0 0">Оценка по текущей скорости продаж без сезонности и акций. Остатки и закупки считаются по складу выбранного кабинета.</p></section>`;
 }
 
 function compareTable(cmp, A, B) {
@@ -197,8 +197,8 @@ export function breakdown(ctx) {
 export function products(ctx) {
   const { store, state } = ctx;
   const mapBy = (rows) => { const m = new Map(); for (const r of rows) m.set(`${r.product_id}:${r.marketplace_id}`, r); return m; };
-  const r90 = mapBy(store.reportAll(addDays(state.asOf, -89), state.asOf));
-  const r30 = mapBy(store.reportAll(addDays(state.asOf, -29), state.asOf));
+  const r90 = mapBy(store.report(addDays(state.asOf, -89), state.asOf));
+  const r30 = mapBy(store.report(addDays(state.asOf, -29), state.asOf));
   const lastCost = new Map();
   for (const l of store.lots()) lastCost.set(l.product_id, l.unit_cost);
   const stockBy = new Map();
@@ -228,8 +228,8 @@ export function products(ctx) {
   return `
     <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
       <p class="muted" style="margin:4px 0 0">Список товаров из учёта с ценами и комиссиями площадок. «Комиссия по тарифу» приходит из API каталога, «факт» считается по реальным расходам за 90 дней: расхождение показывает, что площадка берёт не то, что заявлено.</p></div>
-      <div class="actions"><button data-act="sync-catalog">Подтянуть каталог и тарифы из API</button></div></div>
-    <section class="card">${table(['Товар', 'Площадка', 'ID на площадке', 'Цена', 'Комиссия по тарифу', 'Комиссия факт (90 дн.)', 'Расхождение', 'Продано за 30 дн.', 'Прибыль за 30 дн.', 'Маржа', 'Последняя закупка', 'Остаток (склад)'], rows)}
+      <div class="actions"><button data-act="sync-catalog">${store.mpScope && store.mpScope !== 1 ? 'Подтянуть товары из API кабинета' : 'Подтянуть каталог и тарифы из API'}</button></div></div>
+    <section class="card">${rows.length ? '' : `<p class="muted">${store.mpScope && store.mpScope !== 1 ? 'В этом кабинете пока нет товаров. Добавьте токен на вкладке «API» и нажмите «Подтянуть товары из API кабинета».' : 'Товаров пока нет.'}</p>`}${table(['Товар', 'Площадка', 'ID на площадке', 'Цена', 'Комиссия по тарифу', 'Комиссия факт (90 дн.)', 'Расхождение', 'Продано за 30 дн.', 'Прибыль за 30 дн.', 'Маржа', 'Последняя закупка', 'Остаток (склад)'], rows)}
       <p class="muted">${state.dataset === 'year' ? 'В демо тарифы и цены генерируются имитацией API, это не актуальные комиссии WB и Ozon. ' : ''}Подключите боевой кабинет на вкладке «API», чтобы подтянуть настоящие карточки и тарифы WB.</p></section>
     ${live?.cards ? `<section class="card" style="margin-top:14px"><h2>Товары из подключения: ${esc(live.name)} <small class="muted">${num(live.cards.length)} шт.${liveCode === 'wb' ? ', комиссии по предмету из тарифов WB' : ''}</small></h2>
       ${table(['ID', 'Артикул', 'Название', 'Предмет', 'Комиссия по тарифу', ''], cards)}
@@ -239,7 +239,6 @@ export function products(ctx) {
 // ───────────── Остатки и дозаказ ─────────────
 export function stock(ctx) {
   const { store, state } = ctx;
-  const scopeNote = store.mpScope ? '<div class="banner info">Остатки, дозаказ и окупаемость считаются по складу целиком: выбранный вверху кабинет на них не влияет.</div>' : '';
   const plan = reorderPlan(store, state.asOf);
   const st = stockSummary(store, state.to);
   const sh = store.shortages();
@@ -260,7 +259,6 @@ export function stock(ctx) {
       <td><input type="number" min="0" step="1" value="${p.safety_days}" data-param="safety_days" data-p="${p.product_id}" aria-label="Страховой запас"></td>
       <td><input type="number" min="1" step="1" value="${p.cover_days}" data-param="cover_days" data-p="${p.product_id}" aria-label="Горизонт заказа"></td></tr>`).join('');
   return `
-    ${scopeNote}
     ${sh.length ? `<div class="banner">⚠ Продажи без полного остатка: ${sh.map((s) => `${day(s.date)} ${esc(s.product)} (${esc(s.marketplace)}), не хватило ${s.missing} из ${s.qty} шт.`).join('; ')}.</div>` : ''}
     <section class="card" style="margin-bottom:14px"><h2>Когда и сколько заказывать <small class="muted">(на ${day(state.asOf)})</small></h2>
       <p class="muted">Скорость — чистые продажи (за вычетом возвратов) за 30 дней. Дата заказа = дата, когда товар закончится, минус срок поставки и страховой запас.

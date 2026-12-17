@@ -100,7 +100,7 @@ export class Store {
 
   // ── приём операций (идемпотентный upsert по source + external_id) ──
   // Возвращает 'inserted' | 'updated' | 'unchanged'. После изменения пересчитывает FIFO товара.
-  upsertPurchase({ source, externalId, productId, date, qty, unitCost }) {
+  upsertPurchase({ source, externalId, productId, date, qty, unitCost, cabinetId = 1 }) {
     check(date, qty, unitCost);
     const cur = this.one('SELECT * FROM purchase_lots WHERE source = :s AND external_id = :e', { s: source, e: externalId });
     if (cur && cur.product_id === productId && cur.date === date && cur.qty === qty && cur.unit_cost === unitCost) return 'unchanged';
@@ -110,8 +110,8 @@ export class Store {
           { p: productId, d: date, q: qty, c: unitCost, id: cur.id });
         if (cur.product_id !== productId) this.touch(cur.product_id);
       } else {
-        this.run('INSERT INTO purchase_lots(product_id,date,qty,unit_cost,source,external_id) VALUES (:p,:d,:q,:c,:s,:e)',
-          { p: productId, d: date, q: qty, c: unitCost, s: source, e: externalId });
+        this.run('INSERT INTO purchase_lots(product_id,cabinet_id,date,qty,unit_cost,source,external_id) VALUES (:p,:cab,:d,:q,:c,:s,:e)',
+          { p: productId, cab: cabinetId, d: date, q: qty, c: unitCost, s: source, e: externalId });
       }
       this.touch(productId);
       return cur ? 'updated' : 'inserted';
@@ -176,12 +176,18 @@ export class Store {
 
   // ── пересчёт FIFO по одному товару (остальные товары не затрагиваются) ──
   recompute(productId) {
-    const lots = this.all('SELECT id, date, qty, unit_cost AS unitCost FROM purchase_lots WHERE product_id = :p', { p: productId });
-    const sales = this.all('SELECT id, date, qty FROM sales WHERE product_id = :p', { p: productId });
+    // FIFO считается отдельно по складу каждого кабинета: продажа кабинета списывает только его партии.
+    const lots = this.all('SELECT id, cabinet_id AS cab, date, qty, unit_cost AS unitCost FROM purchase_lots WHERE product_id = :p', { p: productId });
+    const sales = this.all(`SELECT s.id, s.date, s.qty, m.cabinet_id AS cab FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE s.product_id = :p`, { p: productId });
     const returns = this.all(
-      `SELECT r.id, r.sale_id AS saleId, r.date, r.qty FROM returns r JOIN sales s ON s.id = r.sale_id WHERE s.product_id = :p`,
+      `SELECT r.id, r.sale_id AS saleId, r.date, r.qty, m.cabinet_id AS cab FROM returns r JOIN sales s ON s.id = r.sale_id
+         JOIN marketplaces m ON m.id = s.marketplace_id WHERE s.product_id = :p`,
       { p: productId });
-    const { allocations } = allocateFifo({ lots, sales, returns });
+    const allocations = [];
+    for (const cab of new Set([...lots, ...sales].map((x) => x.cab))) {
+      const mine = (x) => x.cab === cab;
+      allocations.push(...allocateFifo({ lots: lots.filter(mine), sales: sales.filter(mine), returns: returns.filter(mine) }).allocations);
+    }
     this.run('DELETE FROM fifo_allocations WHERE sale_id IN (SELECT id FROM sales WHERE product_id = :p)', { p: productId });
     for (const a of allocations) {
       this.run(`INSERT INTO fifo_allocations(sale_id, return_id, lot_id, date, qty, unit_cost)
@@ -193,8 +199,8 @@ export class Store {
   report(from, to, m = this.mpScope) {
     return this.all(this.sql.report, { from, to, c: m }).map(withProfit);
   }
-  stock(to) {
-    return this.all(this.sql.stock, { to }).map((r) => ({ ...r, value: r.remaining * r.unit_cost }));
+  stock(to, c = this.mpScope) {
+    return this.all(this.sql.stock, { to, c }).map((r) => ({ ...r, value: r.remaining * r.unit_cost }));
   }
   dateBounds() {
     return this.one(`SELECT MIN(d) AS min, MAX(d) AS max FROM (
@@ -206,7 +212,7 @@ export class Store {
       `SELECT s.id AS sale_id, s.date, p.name AS product, m.name AS marketplace, s.qty,
               s.qty - COALESCE((SELECT SUM(a.qty) FROM fifo_allocations a WHERE a.sale_id = s.id AND a.return_id IS NULL), 0) AS missing
          FROM sales s JOIN products p ON p.id = s.product_id JOIN marketplaces m ON m.id = s.marketplace_id
-        WHERE missing > 0 ORDER BY s.date`);
+        WHERE missing > 0 AND (:c IS NULL OR s.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) ORDER BY s.date`, { c: this.mpScope });
   }
 
   // Детализация показателя: строки леджера, из которых сложилась цифра.
@@ -233,7 +239,7 @@ export class Store {
 
   listPurchases() {
     return this.all(`SELECT l.id, l.date, p.name AS product, l.qty, l.unit_cost, l.source, l.external_id
-                       FROM purchase_lots l JOIN products p ON p.id = l.product_id ORDER BY l.date, l.id`);
+                       FROM purchase_lots l JOIN products p ON p.id = l.product_id WHERE (:c IS NULL OR l.cabinet_id = :c) ORDER BY l.date, l.id`, { c: this.mpScope });
   }
   listSales() {
     return this.all(
@@ -354,18 +360,19 @@ export class Store {
   cashFlows(from, to, productId = null) {
     return this.all(
       `SELECT date, SUM(flow) AS flow FROM (
-         SELECT date, -qty * unit_cost AS flow FROM purchase_lots WHERE (:p IS NULL OR product_id = :p)
+         SELECT date, -qty * unit_cost AS flow FROM purchase_lots WHERE (:p IS NULL OR product_id = :p) AND (:c IS NULL OR cabinet_id = :c)
          UNION ALL
          SELECT date, CASE WHEN metric = 'revenue' THEN amount ELSE -amount END
-           FROM v_ledger WHERE metric IN ('revenue','commission','logistics','ads') AND (:p IS NULL OR product_id = :p))
-        WHERE date BETWEEN :from AND :to GROUP BY date ORDER BY date`, { from, to, p: productId });
+           FROM v_ledger WHERE metric IN ('revenue','commission','logistics','ads') AND (:p IS NULL OR product_id = :p) AND (:c IS NULL OR marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)))
+        WHERE date BETWEEN :from AND :to GROUP BY date ORDER BY date`, { from, to, p: productId, c: this.mpScope });
   }
   // Данные для окупаемости партий: что и когда списано из партии и сколько чистых денег это принесло на единицу.
   lotProceeds() {
     return this.all(
       `SELECT a.lot_id, a.date, a.qty,
               s.unit_price - COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.sale_id = s.id), 0) * 1.0 / s.qty AS net_unit
-         FROM fifo_allocations a JOIN sales s ON s.id = a.sale_id ORDER BY a.lot_id, a.date, a.id`);
+         FROM fifo_allocations a JOIN sales s ON s.id = a.sale_id JOIN purchase_lots pl ON pl.id = a.lot_id
+        WHERE (:c IS NULL OR pl.cabinet_id = :c) ORDER BY a.lot_id, a.date, a.id`, { c: this.mpScope });
   }
   lots() {
     return this.all(`SELECT l.id, l.product_id, p.name AS product, l.date, l.qty, l.unit_cost
@@ -373,8 +380,8 @@ export class Store {
   }
   netUnits(from, to) {
     return this.all(
-      `SELECT product_id, SUM(qty) AS units FROM v_ledger WHERE metric = 'revenue' AND date BETWEEN :from AND :to GROUP BY product_id`,
-      { from, to });
+      `SELECT product_id, SUM(qty) AS units FROM v_ledger WHERE metric = 'revenue' AND date BETWEEN :from AND :to AND (:c IS NULL OR marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) GROUP BY product_id`,
+      { from, to, c: this.mpScope });
   }
 
   // ── заявки на возврат: ждут решения продавца, в учёт попадают только после одобрения ──

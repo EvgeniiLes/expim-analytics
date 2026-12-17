@@ -199,7 +199,7 @@ export function autoReview(store, { from, to, cmp = null, asOf }) {
 export function forecast30(store, asOf) {
   const plan = reorderPlan(store, asOf);
   const per = new Map();
-  for (const r of store.reportAll(addDays(asOf, -29), asOf)) {
+  for (const r of store.report(addDays(asOf, -29), asOf)) {
     const o = per.get(r.product_id) ?? { units: 0, revenue: 0, profit: 0 };
     o.units += r.units; o.revenue += r.revenue; o.profit += r.profit; per.set(r.product_id, o);
   }

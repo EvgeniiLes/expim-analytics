@@ -16,7 +16,7 @@ const KEY_AI = 'expim-anthropic-key';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const KEY_CONNS = 'expim-connections';
-const dbKey = (ds) => `expim-analytics-db-v4-${ds}`;
+const dbKey = (ds) => `expim-analytics-db-v5-${ds}`;
 const $ = (s) => document.querySelector(s);
 
 let store;
@@ -217,10 +217,7 @@ async function act(btn) {
       btn.disabled = false; btn.textContent = 'Черновик от ИИ';
       break;
     }
-    case 'sync-catalog': {
-      const n = syncCatalog(store); persist(); render();
-      toast(`Каталог и тарифы обновлены из API (демо): ${n} позиций`); break;
-    }
+    case 'sync-catalog': await syncProducts(); break;
     case 'return-approve': case 'return-reject': decideReturn(+v.id, v.act === 'return-approve' ? 'approved' : 'rejected'); break;
     case 'return-approve-all': {
       const list = store.listReturnRequests({ status: 'pending' });
@@ -303,7 +300,7 @@ function onAppSubmit(e) {
   try {
     const id = `manual-${Date.now()}`;
     if (f.id === 'f-purchase') {
-      store.upsertPurchase({ source: 'manual', externalId: id, productId: +v.product, date: v.date, qty: +v.qty, unitCost: +v.price });
+      store.upsertPurchase({ source: 'manual', externalId: id, productId: +v.product, date: v.date, qty: +v.qty, unitCost: +v.price, cabinetId: store.mpScope ?? 1 });
     } else if (f.id === 'f-sale') {
       store.upsertSale({ source: 'manual', externalId: id, productId: +v.product, marketplaceId: +v.marketplace, date: v.date,
         qty: +v.qty, unitPrice: +v.price, fees: { commission: +v.commission || 0, logistics: +v.logistics || 0, ads: +v.ads || 0 } });
@@ -413,13 +410,13 @@ function errText(r) {
   return `${r.status || 'нет ответа'}${d ? ' · ' + d : ''}.${hint}`;
 }
 
-async function connRun(id, what) {
+async function connRun(id, what, { quiet = false } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c) return;
   const cab = store.cabinets().find((x) => x.id === c.cabinetId);
   if (!state.live || state.live.connId !== id) state.live = { connId: id, name: `${cab?.name ?? ''} · ${c.marketplace === 'ozon' ? 'Ozon' : 'WB'}`, cabinetId: c.cabinetId, marketplace: c.marketplace, results: {}, tariffs: null, cards: null };
   const L = state.live;
-  if (c.marketplace === 'ozon') return ozonRun(c, L, what);
+  if (c.marketplace === 'ozon') return ozonRun(c, L, what, quiet);
   const stamp = () => new Date().toLocaleString('ru-RU');
   const raw = (x) => JSON.stringify(x, null, 1).slice(0, 1800);
   toast('Запрос к WB…');
@@ -434,7 +431,8 @@ async function connRun(id, what) {
     L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}${k.items.length ? '' : ' (в кабинете нет карточек или токен видит другой кабинет)'}` : errText(k), raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
     c.check = { ok: t.ok || k.ok, status: k.status || t.status, at: stamp() };
     if (!k.ok) toast(`Карточки не загружены: ${errText(k)}`);
-    if (k.ok) { state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}. Открыта вкладка «Товары».`); saveConns(); render(); return; }
+    if (k.ok && !quiet) { importAllCards(L); state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}, добавлены в учёт кабинета.`); saveConns(); render(); return; }
+    if (quiet) { saveConns(); return; }
   } else if (what === 'feedbacks') {
     const r = await live.wbFeedbacks(c.token);
     let imp = '';
@@ -463,7 +461,7 @@ async function connRun(id, what) {
 
 const mpName = (label, cabinetId) => (cabinetId === 1 ? label : `${label} · ${store.cabinets().find((c) => c.id === cabinetId)?.name ?? cabinetId}`);
 
-async function ozonRun(c, L, what) {
+async function ozonRun(c, L, what, quiet = false) {
   const stamp = () => new Date().toLocaleString('ru-RU');
   const raw = (x) => JSON.stringify(x, null, 1).slice(0, 1800);
   toast('Запрос к Ozon…');
@@ -473,23 +471,55 @@ async function ozonRun(c, L, what) {
     L.results[what === 'ping' ? 'ping' : 'products'] = { ok: r.ok, status: r.status, error: r.error,
       summary: r.ok ? (what === 'ping' ? 'Ozon отвечает, ключ принят' : `товаров: ${r.items.length}`) : r.status === 401 || r.status === 403 ? `ключ или Client-Id не приняты (${r.status})` : r.status === 0 ? 'нет ответа от Ozon (сеть/блокировка)' : `ответ ${r.status}`,
       raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
-    if (what === 'catalog' && r.ok) { L.cards = r.items; state.tab = 'products'; saveConns(); render(); toast(`Загружено товаров Ozon: ${r.items.length}`); return; }
+    if (what === 'catalog' && r.ok) { L.cards = r.items; saveConns(); if (quiet) return; importAllCards(L); state.tab = 'products'; render(); toast(`Загружено товаров Ozon: ${r.items.length}, добавлены в учёт кабинета.`); return; }
+    if (quiet) { saveConns(); return; }
   } else {
     L.results[what] = { ok: false, status: 0, summary: 'для Ozon в демо доступны проверка ключа и список товаров', raw: '' };
   }
   saveConns(); render(); toast('Готово');
 }
 
+// Карточка из боевого API становится товаром кабинета: товар, привязка к площадке, комиссия по тарифу.
+function importCard(card, L) {
+  const code = L.marketplace === 'ozon' ? 'ozon' : 'wb';
+  const mid = store.ensureMarketplace(code, mpName(code === 'ozon' ? 'Ozon' : 'WB', L.cabinetId), L.cabinetId);
+  const id = store.ensureProduct(card.vendorCode || `${code.toUpperCase()}-${card.nmId}`, card.title || card.vendorCode || `${code} ${card.nmId}`);
+  const ext = String(code === 'ozon' ? card.vendorCode : card.nmId);
+  store.linkListing(id, mid, ext);
+  const tr = (L.tariffs ?? []).find((x) => x.subjectName === card.subjectName);
+  if (tr?.fbs !== undefined && tr.fbs !== null) store.setListingInfo(mid, ext, { commissionPct: tr.fbs / 100, price: null });
+}
+function importAllCards(L) {
+  let n = 0;
+  store.batch(() => { for (const c of L.cards ?? []) { importCard(c, L); n++; } });
+  persist();
+  return n;
+}
 function addCard(nm) {
   const card = state.live?.cards?.find((x) => String(x.nmId) === String(nm));
   if (!card) return;
-  const code = state.live.marketplace === 'ozon' ? 'ozon' : 'wb';
-  const wb = store.ensureMarketplace(code, mpName(code === 'ozon' ? 'Ozon' : 'WB', state.live.cabinetId), state.live.cabinetId);
-  const id = store.ensureProduct(card.vendorCode || `${code.toUpperCase()}-${card.nmId}`, card.title || card.vendorCode || `${code} ${card.nmId}`);
-  store.linkListing(id, wb, String(code === 'ozon' ? card.vendorCode : card.nmId));
-  const tr = (state.live.tariffs ?? []).find((x) => x.subjectName === card.subjectName);
-  if (tr?.fbs !== undefined) store.setListingInfo(wb, String(card.nmId), { commissionPct: tr.fbs / 100, price: null });
-  persist(); render(); toast('Товар добавлен в учёт: продажи по нему будут сопоставляться при загрузке');
+  importCard(card, state.live);
+  persist(); render(); toast('Товар добавлен в учёт');
+}
+
+// Кнопка «Подтянуть из API» на вкладке «Товары» работает с выбранным кабинетом.
+async function syncProducts() {
+  const cab = store.mpScope;
+  if (!cab || cab === 1) {
+    const n = syncCatalog(store); persist(); render();
+    toast(`Демо-кабинет: каталог и тарифы обновлены (имитация API), ${n} позиций`);
+    return;
+  }
+  const conns = state.conns.filter((c) => c.cabinetId === cab);
+  if (!conns.length) { toast('В этом кабинете нет подключений: добавьте токен на вкладке «API»'); state.tab = 'api'; render(); return; }
+  let total = 0;
+  for (const c of conns) {
+    await connRun(c.id, 'catalog', { quiet: true });
+    if (state.live?.connId === c.id && state.live.cards) total += importAllCards(state.live);
+  }
+  state.tab = 'products'; render();
+  const bad = Object.values(state.live?.results ?? {}).find((r) => !r.ok);
+  toast(total ? `Загружено и добавлено в учёт товаров: ${total}` : `Товары не загружены${bad ? ': ' + bad.summary : ''}`);
 }
 
 // ───────────── ИИ-диалог ─────────────

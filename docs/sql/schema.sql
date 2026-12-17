@@ -45,6 +45,7 @@ CREATE TABLE listings (               -- как наш товар называе
 CREATE TABLE purchase_lots (          -- поступления = партии FIFO
   id          INTEGER PRIMARY KEY,
   product_id  INTEGER NOT NULL REFERENCES products(id),
+  cabinet_id  INTEGER NOT NULL DEFAULT 1 REFERENCES cabinets(id),  -- склад кабинета: FIFO считается внутри кабинета
   date        TEXT    NOT NULL,
   qty         INTEGER NOT NULL CHECK (qty > 0),
   unit_cost   REAL    NOT NULL CHECK (unit_cost >= 0),
