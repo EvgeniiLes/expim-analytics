@@ -233,7 +233,7 @@ async function act(btn) {
     case 'cabinet-delete': {
       if (!confirm('Удалить кабинет и его подключения (токены удалятся из этого браузера)?')) break;
       try { store.deleteCabinet(+v.id); } catch (e) { toast(e.message); break; }
-      state.conns = state.conns.filter((c) => !(c.dataset === state.dataset && c.cabinetId === +v.id)); saveConns();
+      state.conns = state.conns.filter((c) => c.cabinetId !== +v.id); saveConns();
       if (state.live?.cabinetId === +v.id) state.live = null;
       if (String(state.cabinet) === String(v.id)) { state.cabinet = ''; localStorage.setItem(KEY_CAB, ''); }
       applyCabinet(); persist(); fillControls(); render(); break;
@@ -293,7 +293,7 @@ function onAppSubmit(e) {
   if (f.id === 'f-conn') {
     const token = v.token?.trim(), clientId = v.clientId?.trim();
     if (!token || (v.marketplace === 'ozon' && !clientId)) { toast(v.marketplace === 'ozon' ? 'Для Ozon нужны Client-Id и Api-Key' : 'Вставьте токен'); return; }
-    state.conns.push({ id: `c${Date.now()}`, dataset: state.dataset, cabinetId: +v.cabinetId, marketplace: v.marketplace, token, clientId: clientId || null, addedAt: new Date().toISOString().slice(0, 10), check: null });
+    state.conns.push({ id: `c${Date.now()}`, cabinet: store.cabinets().find((x) => x.id === +v.cabinetId)?.name, cabinetId: +v.cabinetId, marketplace: v.marketplace, token, clientId: clientId || null, addedAt: new Date().toISOString().slice(0, 10), check: null });
     saveConns(); render(); toast('Подключение добавлено. Нажмите «Проверить».');
     return;
   }
@@ -379,19 +379,22 @@ function applyCabinet() {
   store.mpScope = c ? c.id : null;
 }
 
-// Подключения, созданные до появления кабинетов: каждому создаём свой кабинет, токен сохраняется.
+// Подключения общие для обоих наборов данных: привязаны к кабинету по названию.
+// В каждой базе кабинет с таким названием создаётся, если его ещё нет.
 function migrateConns() {
   let changed = false;
   for (const c of state.conns) {
-    if (c.cabinetId) continue;
-    c.dataset = state.dataset; c.marketplace = (c.marketplace || 'wb').toLowerCase();
-    const name = c.name || 'Кабинет';
-    c.cabinetId = store.cabinets().find((x) => x.name === name)?.id ?? store.addCabinet(name);
-    changed = true;
+    c.marketplace = (c.marketplace || 'wb').toLowerCase();
+    if (!c.cabinet) {
+      c.cabinet = (c.dataset === state.dataset && store.cabinets().find((x) => x.id === c.cabinetId)?.name) || c.name || 'Кабинет';
+      changed = true;
+    }
+    const before = store.cabinets().length;
+    c.cabinetId = store.cabinets().find((x) => x.name === c.cabinet)?.id ?? store.addCabinet(c.cabinet);
+    if (store.cabinets().length !== before) changed = true;
   }
   if (changed) { saveConns(); persist(); }
 }
-const connsHere = () => state.conns.filter((c) => c.dataset === state.dataset);
 
 function decideReturn(id, decision) {
   const comment = $(`#rc-${id}`)?.value?.trim() ?? '';

@@ -499,7 +499,7 @@ export function api(ctx) {
       <p class="muted">Только чтение. Если ответ не тот, что ожидается (другой статус или формат), он виден здесь целиком, по нему можно быстро поправить интеграцию.</p>
       ${Object.entries(live.results).map(([k, v]) => `<details open><summary><b>${esc(k)}</b> · ${v.ok ? '<span class="pos">ок</span>' : `<span class="neg">ошибка ${v.status || esc(v.error ?? '')}</span>`} · ${esc(v.summary ?? '')}</summary>
         <pre class="sql">${esc(v.raw ?? '')}</pre></details>`).join('')}</section>` : '';
-  const mine = state.conns.filter((c) => c.dataset === state.dataset);
+  const mine = state.conns;
   const connRow = (c) => [c.marketplace === 'ozon' ? 'Ozon' : 'Wildberries', chip('боевой · чтение', 'good'), esc(maskToken(c.token)),
     c.check ? chip(c.check.ok ? `ок · ${c.check.at}` : `ошибка ${c.check.status || ''} · ${c.check.at}`, c.check.ok ? 'good' : 'bad') : chip('не проверялось', ''),
     `<div class="actions" style="margin:0"><button class="ghost" data-act="conn-run" data-what="ping" data-id="${c.id}">Проверить</button>
