@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.13';
+const BUILD = '2026-12-17.14';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -438,9 +438,6 @@ function migrateConns() {
   if (state.dataset !== 'live') return;
   let changed = false;
   for (const c of state.conns) {
-    // Пауза по продажам, выставленная старой версией (минуты), заменяется часовой: WB просит до часа.
-    const ss = c.steps?.sales;
-    if (ss && ss.rateUntil > Date.now() && ss.v !== 2) { ss.v = 2; ss.rateUntil = ss.nextAt = Date.now() + 3600e3; changed = true; }
     c.marketplace = (c.marketplace || 'wb').toLowerCase();
     if (!c.cabinet) {
       c.cabinet = (c.dataset === state.dataset && store.cabinets().find((x) => x.id === c.cabinetId)?.name) || c.name || 'Кабинет';
@@ -669,7 +666,7 @@ async function syncConnection(id, { silent = false, force = false } = {}) {
       else if (r.status === 429) {
         s.tries++;
         // Продажи (статистика WB): лимит 1 запрос и окно до часа (заголовок скрыт от браузера), поэтому ждём час, а не минуты.
-        const base = step.name === 'sales' ? 3600e3 : 65e3;
+        const base = step.name === 'sales' ? 15 * 60e3 : 65e3;
         const told = live.lastRetryAfter(); // секунды, которые назвал сам WB (если браузеру виден заголовок)
         const wait = told > 0 ? (told + 10) * 1000 : Math.min(2 * 3600e3, base * 2 ** (s.tries - 1));
         s.rateUntil = s.nextAt = Date.now() + wait;
