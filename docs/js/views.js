@@ -587,7 +587,7 @@ export function api(ctx) {
         store.syncLog().map((l) => [esc(l.at), esc(l.scenario), num(l.received), num(l.inserted), num(l.updated), num(l.unchanged), num(l.unmapped)]))}</section>
       <section class="card"><h2>Идентификаторы товаров на площадках</h2>${table(['Товар', 'Площадка', 'ID на площадке'], store.listingsInfo().map((l) => [esc(l.product), esc(l.marketplace), esc(l.external_id)]))}</section>
     </div>
-    <div class="actions" style="margin-top:14px"><button id="dl-db" class="ghost">Скачать SQLite</button><button id="reset-db" class="danger">Сбросить набор к исходному</button></div>`;
+    <div class="actions" style="margin-top:14px"><button id="dl-db" class="ghost">Скачать SQLite</button><button id="reset-db" class="danger">Сбросить набор к исходному</button><button id="wipe-all" class="danger">Стереть все данные сайта (токены, кабинеты, базы)</button></div>`;
 }
 
 // ───────────── ИИ-разбор ─────────────

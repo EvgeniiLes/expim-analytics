@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.8';
+const BUILD = '2026-12-17.9';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -196,6 +196,12 @@ async function onAppClick(e) {
   if (sc) return runScenario(sc.dataset.sync);
   const btn = e.target.closest('[data-act]');
   if (btn) return act(btn);
+  if (e.target.closest('#wipe-all')) {
+    if (!confirm('Стереть ВСЕ данные этого сайта в браузере: базы, кабинеты, токены и ключи? Это нельзя отменить, токены придётся ввести заново.')) return;
+    try { localStorage.clear(); sessionStorage.clear(); } catch { /* пусто */ }
+    location.reload();
+    return;
+  }
   if (e.target.closest('#reset-db')) {
     if (!confirm('Вернуть исходный набор данных? Введённые вручную операции и ответы на отзывы будут удалены.')) return;
     localStorage.removeItem(dbKey(state.dataset));
