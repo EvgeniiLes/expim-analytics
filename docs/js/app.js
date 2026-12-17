@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.11';
+const BUILD = '2026-12-17.12';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -438,6 +438,9 @@ function migrateConns() {
   if (state.dataset !== 'live') return;
   let changed = false;
   for (const c of state.conns) {
+    // Пауза по продажам, выставленная старой версией (минуты), заменяется часовой: WB просит до часа.
+    const ss = c.steps?.sales;
+    if (ss && ss.rateUntil > Date.now() && ss.v !== 2) { ss.v = 2; ss.rateUntil = ss.nextAt = Date.now() + 3600e3; changed = true; }
     c.marketplace = (c.marketplace || 'wb').toLowerCase();
     if (!c.cabinet) {
       c.cabinet = (c.dataset === state.dataset && store.cabinets().find((x) => x.id === c.cabinetId)?.name) || c.name || 'Кабинет';
