@@ -8,7 +8,7 @@ export class Store {
   constructor(SQL, sql, bytes) {
     this.SQL = SQL;
     this.sql = sql; // {schema, report, stock}
-    this.mpScope = null; // активный кабинет: id площадки или null (все)
+    this.mpScope = null; // активный кабинет магазина: id или null (все)
     this.db = bytes ? new SQL.Database(bytes) : new SQL.Database();
     this.db.run('PRAGMA foreign_keys = ON');
     if (!bytes) this.db.run(sql.schema);
@@ -55,9 +55,30 @@ export class Store {
   }
 
   // ── справочники ──
-  ensureMarketplace(code, name) {
-    this.run('INSERT OR IGNORE INTO marketplaces(code, name) VALUES (:code, :name)', { code, name });
-    return this.one('SELECT id FROM marketplaces WHERE code = :code', { code }).id;
+  ensureMarketplace(code, name, cabinetId = 1) {
+    this.run('INSERT OR IGNORE INTO marketplaces(cabinet_id, code, name) VALUES (:cab, :code, :name)', { cab: cabinetId, code, name });
+    return this.one('SELECT id FROM marketplaces WHERE cabinet_id = :cab AND code = :code', { cab: cabinetId, code }).id;
+  }
+  // ── кабинеты магазинов ──
+  cabinets() { return this.all('SELECT id, name FROM cabinets ORDER BY id'); }
+  addCabinet(name) {
+    const n = String(name ?? '').trim();
+    if (!n) throw new Error('Укажите название кабинета');
+    if (this.one('SELECT id FROM cabinets WHERE name = :n', { n })) throw new Error('Кабинет с таким названием уже есть');
+    this.run('INSERT INTO cabinets(name) VALUES (:n)', { n });
+    return this.one('SELECT id FROM cabinets WHERE name = :n', { n }).id;
+  }
+  // Удалить можно только кабинет без операций: данные учёта не теряем.
+  deleteCabinet(id) {
+    if (id === 1) throw new Error('Демо-кабинет удалить нельзя');
+    const used = this.one(`SELECT (SELECT COUNT(*) FROM sales WHERE marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
+                              + (SELECT COUNT(*) FROM reviews WHERE marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) AS n`, { c: id }).n;
+    if (used > 0) throw new Error('В кабинете уже есть продажи или отзывы, удалять нельзя');
+    this.tx(() => {
+      this.run('DELETE FROM listings WHERE marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)', { c: id });
+      this.run('DELETE FROM marketplaces WHERE cabinet_id = :c', { c: id });
+      this.run('DELETE FROM cabinets WHERE id = :c', { c: id });
+    });
   }
   ensureProduct(sku, name) {
     this.run('INSERT OR IGNORE INTO products(sku, name) VALUES (:sku, :name)', { sku, name });
@@ -72,10 +93,10 @@ export class Store {
   resolveListing(marketplaceCode, externalId) {
     return this.one(
       `SELECT l.product_id, l.marketplace_id FROM listings l JOIN marketplaces m ON m.id = l.marketplace_id
-        WHERE m.code = :c AND l.external_id = :e`, { c: marketplaceCode, e: externalId });
+        WHERE m.code = :c AND l.external_id = :e ORDER BY m.cabinet_id LIMIT 1`, { c: marketplaceCode, e: externalId });
   }
   products() { return this.all('SELECT id, sku, name FROM products ORDER BY name'); }
-  marketplaces() { return this.all('SELECT id, code, name FROM marketplaces ORDER BY name'); }
+  marketplaces() { return this.all('SELECT id, cabinet_id, code, name FROM marketplaces ORDER BY name'); }
 
   // ── приём операций (идемпотентный upsert по source + external_id) ──
   // Возвращает 'inserted' | 'updated' | 'unchanged'. После изменения пересчитывает FIFO товара.
@@ -170,7 +191,7 @@ export class Store {
 
   // ── отчёты ──
   report(from, to, m = this.mpScope) {
-    return this.all(this.sql.report, { from, to, m }).map(withProfit);
+    return this.all(this.sql.report, { from, to, c: m }).map(withProfit);
   }
   stock(to) {
     return this.all(this.sql.stock, { to }).map((r) => ({ ...r, value: r.remaining * r.unit_cost }));
@@ -189,11 +210,11 @@ export class Store {
   }
 
   // Детализация показателя: строки леджера, из которых сложилась цифра.
-  drill({ metric, from, to, productId = null, marketplaceId = this.mpScope }) {
+  drill({ metric, from, to, productId = null, marketplaceId = null }) {
     const types = metric === 'expenses' ? ['commission', 'logistics', 'ads']
       : metric === 'profit' ? METRICS : [metric];
     const marks = types.map((_, i) => `:t${i}`).join(',');
-    const params = { from, to, p: productId, m: marketplaceId };
+    const params = { from, to, p: productId, m: marketplaceId, c: this.mpScope };
     types.forEach((t, i) => (params[`t${i}`] = t));
     return this.all(
       `SELECT l.date, l.metric, l.qty, l.amount, l.sale_id, l.lot_id,
@@ -206,7 +227,7 @@ export class Store {
          JOIN sales s ON s.id = l.sale_id
          LEFT JOIN purchase_lots pl ON pl.id = l.lot_id
         WHERE l.metric IN (${marks}) AND l.date BETWEEN :from AND :to
-          AND (:p IS NULL OR l.product_id = :p) AND (:m IS NULL OR l.marketplace_id = :m)
+          AND (:p IS NULL OR l.product_id = :p) AND (:m IS NULL OR l.marketplace_id = :m) AND (:c IS NULL OR l.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
         ORDER BY l.date, l.sale_id, CASE l.metric WHEN 'revenue' THEN 0 WHEN 'cogs' THEN 1 ELSE 2 END, l.lot_id, l.metric`, params);
   }
 
@@ -248,22 +269,22 @@ export class Store {
     this.run('UPDATE reviews SET answer=:a, answered_at=:t, answered_by=:b WHERE id=:id',
       { a: answer, t: new Date().toISOString().slice(0, 10), b: by, id });
   }
-  listReviews({ from, to, onlyUnanswered = false, maxRating = 5, productId = null, marketplaceId = this.mpScope, limit = 200 }) {
+  listReviews({ from, to, onlyUnanswered = false, maxRating = 5, productId = null, marketplaceId = null, limit = 200 }) {
     return this.all(
       `SELECT r.id, r.date, r.rating, r.text, r.answer, r.answered_by, r.product_id, r.marketplace_id,
               p.name AS product, m.name AS marketplace
          FROM reviews r JOIN products p ON p.id = r.product_id JOIN marketplaces m ON m.id = r.marketplace_id
         WHERE r.date BETWEEN :from AND :to AND r.rating <= :max
-          AND (:un = 0 OR r.answer IS NULL) AND (:p IS NULL OR r.product_id = :p) AND (:m IS NULL OR r.marketplace_id = :m)
+          AND (:un = 0 OR r.answer IS NULL) AND (:p IS NULL OR r.product_id = :p) AND (:m IS NULL OR r.marketplace_id = :m) AND (:c IS NULL OR r.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
         ORDER BY r.date DESC, r.id DESC LIMIT :limit`,
-      { from, to, max: maxRating, un: onlyUnanswered ? 1 : 0, p: productId, m: marketplaceId, limit });
+      { from, to, max: maxRating, un: onlyUnanswered ? 1 : 0, p: productId, m: marketplaceId, c: this.mpScope, limit });
   }
   reviewStats(from, to) {
     return this.all(
       `SELECT p.id AS product_id, p.name AS product, m.name AS marketplace, COUNT(*) AS n, AVG(r.rating) AS avg,
               SUM(r.rating <= 2) AS negative, SUM(r.answer IS NULL) AS unanswered
          FROM reviews r JOIN products p ON p.id = r.product_id JOIN marketplaces m ON m.id = r.marketplace_id
-        WHERE r.date BETWEEN :from AND :to AND (:m IS NULL OR r.marketplace_id = :m) GROUP BY p.id, m.id ORDER BY p.name, m.name`, { from, to, m: this.mpScope });
+        WHERE r.date BETWEEN :from AND :to AND (:c IS NULL OR r.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) GROUP BY p.id, m.id ORDER BY p.name, m.name`, { from, to, c: this.mpScope });
   }
   getSetting(key, fallback) {
     const r = this.one('SELECT value FROM settings WHERE key = :k', { k: key });
@@ -288,7 +309,7 @@ export class Store {
 
   // ── динамика, возвраты, деньги ──
   // Показатели по корзинам времени; bucket: 'day' | 'week' (понедельник) | 'month'.
-  series({ from, to, bucket = 'month', productId = null, marketplaceId = this.mpScope }) {
+  series({ from, to, bucket = 'month', productId = null, marketplaceId = null }) {
     const expr = { day: 'l.date', week: "date(l.date, 'weekday 0', '-6 days')", month: "strftime('%Y-%m', l.date)" }[bucket];
     if (!expr) throw new Error('bucket');
     return this.all(
@@ -298,8 +319,8 @@ export class Store {
               SUM(CASE WHEN l.metric IN ('commission','logistics','ads') THEN l.amount ELSE 0 END) AS expenses,
               SUM(CASE WHEN l.metric='revenue' THEN l.qty ELSE 0 END) AS units
          FROM v_ledger l
-        WHERE l.date BETWEEN :from AND :to AND (:p IS NULL OR l.product_id = :p) AND (:m IS NULL OR l.marketplace_id = :m)
-        GROUP BY key ORDER BY key`, { from, to, p: productId, m: marketplaceId })
+        WHERE l.date BETWEEN :from AND :to AND (:p IS NULL OR l.product_id = :p) AND (:m IS NULL OR l.marketplace_id = :m) AND (:c IS NULL OR l.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
+        GROUP BY key ORDER BY key`, { from, to, p: productId, m: marketplaceId, c: this.mpScope })
       .map((r) => ({ ...r, profit: r.revenue - r.cogs - r.expenses }));
   }
   // Возвраты по когорте продаж: сколько из проданного в периоде вернули (в любую дату).
@@ -315,19 +336,19 @@ export class Store {
          JOIN products p ON p.id = s.product_id JOIN marketplaces m ON m.id = s.marketplace_id
          LEFT JOIN (SELECT sale_id, SUM(qty) AS q FROM returns GROUP BY sale_id) rt ON rt.sale_id = s.id
          LEFT JOIN (SELECT sale_id, SUM(amount) AS f FROM expenses GROUP BY sale_id) fe ON fe.sale_id = s.id
-        WHERE s.date BETWEEN :from AND :to AND (:m IS NULL OR s.marketplace_id = :m) GROUP BY p.id, m.id ORDER BY p.name, m.name`, { from, to, m: this.mpScope });
+        WHERE s.date BETWEEN :from AND :to AND (:c IS NULL OR s.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) GROUP BY p.id, m.id ORDER BY p.name, m.name`, { from, to, c: this.mpScope });
   }
   returnReasons(from, to) {
     return this.all(
       `SELECT COALESCE(r.reason, 'не указана') AS reason, SUM(r.qty) AS qty, SUM(r.qty * s.unit_price) AS amount
-         FROM returns r JOIN sales s ON s.id = r.sale_id WHERE s.date BETWEEN :from AND :to AND (:m IS NULL OR s.marketplace_id = :m)
-        GROUP BY reason ORDER BY qty DESC`, { from, to, m: this.mpScope });
+         FROM returns r JOIN sales s ON s.id = r.sale_id WHERE s.date BETWEEN :from AND :to AND (:c IS NULL OR s.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
+        GROUP BY reason ORDER BY qty DESC`, { from, to, c: this.mpScope });
   }
   returnsMonthly(from, to) {
     return this.all(
       `SELECT strftime('%Y-%m', s.date) AS key, SUM(s.qty) AS sold, SUM(COALESCE(rt.q, 0)) AS returned
          FROM sales s LEFT JOIN (SELECT sale_id, SUM(qty) AS q FROM returns GROUP BY sale_id) rt ON rt.sale_id = s.id
-        WHERE s.date BETWEEN :from AND :to AND (:m IS NULL OR s.marketplace_id = :m) GROUP BY key ORDER BY key`, { from, to, m: this.mpScope });
+        WHERE s.date BETWEEN :from AND :to AND (:c IS NULL OR s.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) GROUP BY key ORDER BY key`, { from, to, c: this.mpScope });
   }
   // Денежные потоки: закупки (−) и чистые поступления от продаж без себестоимости (+): выручка − расходы площадок.
   cashFlows(from, to, productId = null) {
@@ -367,7 +388,7 @@ export class Store {
               VALUES (:m, :s, :d, :q, :r, :src, :e)`, { m: sale.marketplace_id, s: saleId, d: date, q: qty, r: reason, src: source, e: externalId });
     return 'inserted';
   }
-  listReturnRequests({ status = null, marketplaceId = this.mpScope } = {}) {
+  listReturnRequests({ status = null, marketplaceId = null } = {}) {
     return this.all(
       `SELECT q.id, q.date, q.qty, q.reason, q.status, q.decided_at, q.comment, q.sale_id,
               p.name AS product, m.name AS marketplace, s.unit_price, s.external_id AS sale_ref,
@@ -375,8 +396,8 @@ export class Store {
               (SELECT COALESCE(SUM(r.qty), 0) FROM returns r WHERE r.sale_id = s.id) AS already_returned, s.qty AS sale_qty
          FROM return_requests q JOIN sales s ON s.id = q.sale_id
          JOIN products p ON p.id = s.product_id JOIN marketplaces m ON m.id = q.marketplace_id
-        WHERE (:st IS NULL OR q.status = :st) AND (:m IS NULL OR q.marketplace_id = :m)
-        ORDER BY q.status = 'pending' DESC, q.date DESC, q.id DESC`, { st: status, m: marketplaceId });
+        WHERE (:st IS NULL OR q.status = :st) AND (:m IS NULL OR q.marketplace_id = :m) AND (:c IS NULL OR q.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
+        ORDER BY q.status = 'pending' DESC, q.date DESC, q.id DESC`, { st: status, m: marketplaceId, c: this.mpScope });
   }
   // Решение по заявке. Одобрение создаёт возврат (товар и деньги), отказ только фиксируется.
   decideReturnRequest(id, decision, comment = '') {
@@ -399,7 +420,7 @@ export class Store {
       { c: commissionPct, p: price, t: new Date().toISOString().slice(0, 10), m: marketplaceId, e: externalId });
   }
   listingsInfo() {
-    return this.all(`SELECT l.id, l.product_id, p.sku, p.name AS product, m.id AS marketplace_id, m.code, m.name AS marketplace,
+    return this.all(`SELECT l.id, l.product_id, p.sku, p.name AS product, m.id AS marketplace_id, m.cabinet_id, m.code, m.name AS marketplace,
                             l.external_id, l.commission_pct, l.price, l.synced_at
                        FROM listings l JOIN products p ON p.id = l.product_id JOIN marketplaces m ON m.id = l.marketplace_id
                       ORDER BY p.name, m.name`);

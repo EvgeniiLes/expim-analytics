@@ -12,10 +12,18 @@ CREATE TABLE products (               -- наш внутренний товар 
   name  TEXT NOT NULL
 );
 
-CREATE TABLE marketplaces (
+CREATE TABLE cabinets (               -- кабинет магазина: объединяет подключения к площадкам (Ozon, WB)
   id    INTEGER PRIMARY KEY,
-  code  TEXT NOT NULL UNIQUE,         -- 'ozon' | 'wb'
-  name  TEXT NOT NULL
+  name  TEXT NOT NULL UNIQUE
+);
+INSERT INTO cabinets(id, name) VALUES (1, 'Демо-магазин');
+
+CREATE TABLE marketplaces (           -- аккаунт площадки внутри кабинета: Ozon магазина А, WB магазина А...
+  id         INTEGER PRIMARY KEY,
+  cabinet_id INTEGER NOT NULL DEFAULT 1 REFERENCES cabinets(id),
+  code       TEXT NOT NULL,           -- 'ozon' | 'wb'
+  name       TEXT NOT NULL,
+  UNIQUE (cabinet_id, code)
 );
 
 CREATE TABLE listings (               -- как наш товар называется на конкретной площадке

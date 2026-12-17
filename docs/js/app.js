@@ -16,7 +16,7 @@ const KEY_AI = 'expim-anthropic-key';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const KEY_CONNS = 'expim-connections';
-const dbKey = (ds) => `expim-analytics-db-v3-${ds}`;
+const dbKey = (ds) => `expim-analytics-db-v4-${ds}`;
 const $ = (s) => document.querySelector(s);
 
 let store;
@@ -29,7 +29,7 @@ const state = {
   chartMetric: 'profit', paybackProduct: null, reviewFilter: 'attention',
   lastScenario: null, syncResult: null, lastWindow: null,
   aiKey: localStorage.getItem(KEY_AI) || '',
-  cabinet: ['ozon', 'wb'].includes(localStorage.getItem(KEY_CAB)) ? localStorage.getItem(KEY_CAB) : '',
+  cabinet: localStorage.getItem(KEY_CAB) || '',
   conns: (() => { try { return JSON.parse(localStorage.getItem(KEY_CONNS) || '[]'); } catch { return []; } })(),
   live: null,
 };
@@ -63,6 +63,7 @@ async function loadDataset() {
   state.paybackProduct = null;
   chat.history = []; chat.log = [];
   state.preset = 'all'; state.cmpMode = 'off';
+  migrateConns();
   applyCabinet();
   refreshBounds();
   applyPreset();
@@ -93,6 +94,7 @@ function applyPreset() {
 // ───────────── панель периода ─────────────
 function fillControls() {
   $('#dataset').value = state.dataset;
+  $('#cabinet').innerHTML = `<option value="">Все кабинеты</option>${(store?.cabinets() ?? []).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}`;
   $('#cabinet').value = state.cabinet;
   $('#preset').innerHTML = [...Object.entries(PRESETS), ['custom', 'Свой период']].map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   $('#cmp-mode').innerHTML = Object.entries(COMPARE).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
@@ -228,6 +230,14 @@ async function act(btn) {
       afterDataChange(); toast(failed ? `Одобрено ${list.length - failed}, не удалось ${failed}` : `Одобрено заявок: ${list.length}`); break;
     }
     case 'conn-run': await connRun(v.id, v.what); break;
+    case 'cabinet-delete': {
+      if (!confirm('Удалить кабинет и его подключения (токены удалятся из этого браузера)?')) break;
+      try { store.deleteCabinet(+v.id); } catch (e) { toast(e.message); break; }
+      state.conns = state.conns.filter((c) => !(c.dataset === state.dataset && c.cabinetId === +v.id)); saveConns();
+      if (state.live?.cabinetId === +v.id) state.live = null;
+      if (String(state.cabinet) === String(v.id)) { state.cabinet = ''; localStorage.setItem(KEY_CAB, ''); }
+      applyCabinet(); persist(); fillControls(); render(); break;
+    }
     case 'conn-delete':
       if (!confirm('Удалить кабинет и сохранённый токен из этого браузера?')) break;
       state.conns = state.conns.filter((c) => c.id !== v.id); if (state.live?.connId === v.id) state.live = null;
@@ -275,11 +285,16 @@ function onAppSubmit(e) {
     if (q) { f.reset(); sendChat(q); }
     return;
   }
+  if (f.id === 'f-cabinet') {
+    try { const id = store.addCabinet(v.name); persist(); state.cabinet = String(id); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet(); fillControls(); render(); toast('Кабинет создан и выбран. Добавьте в него подключения к площадкам.'); }
+    catch (e) { toast(e.message); }
+    return;
+  }
   if (f.id === 'f-conn') {
-    const name = v.name?.trim(), token = v.token?.trim();
-    if (!name || !token) return;
-    state.conns.push({ id: `c${Date.now()}`, marketplace: 'WB', name, token, addedAt: new Date().toISOString().slice(0, 10), check: null });
-    saveConns(); render(); toast('Кабинет добавлен. Нажмите «Проверить».');
+    const token = v.token?.trim(), clientId = v.clientId?.trim();
+    if (!token || (v.marketplace === 'ozon' && !clientId)) { toast(v.marketplace === 'ozon' ? 'Для Ozon нужны Client-Id и Api-Key' : 'Вставьте токен'); return; }
+    state.conns.push({ id: `c${Date.now()}`, dataset: state.dataset, cabinetId: +v.cabinetId, marketplace: v.marketplace, token, clientId: clientId || null, addedAt: new Date().toISOString().slice(0, 10), check: null });
+    saveConns(); render(); toast('Подключение добавлено. Нажмите «Проверить».');
     return;
   }
   const err = f.querySelector('.err');
@@ -359,9 +374,24 @@ function render() {
 
 // ───────────── кабинет, возвраты, боевые подключения ─────────────
 function applyCabinet() {
-  const m = store.marketplaces().find((x) => x.code === state.cabinet);
-  store.mpScope = m ? m.id : null;
+  const c = store.cabinets().find((x) => String(x.id) === String(state.cabinet));
+  if (!c) state.cabinet = '';
+  store.mpScope = c ? c.id : null;
 }
+
+// Подключения, созданные до появления кабинетов: каждому создаём свой кабинет, токен сохраняется.
+function migrateConns() {
+  let changed = false;
+  for (const c of state.conns) {
+    if (c.cabinetId) continue;
+    c.dataset = state.dataset; c.marketplace = (c.marketplace || 'wb').toLowerCase();
+    const name = c.name || 'Кабинет';
+    c.cabinetId = store.cabinets().find((x) => x.name === name)?.id ?? store.addCabinet(name);
+    changed = true;
+  }
+  if (changed) { saveConns(); persist(); }
+}
+const connsHere = () => state.conns.filter((c) => c.dataset === state.dataset);
 
 function decideReturn(id, decision) {
   const comment = $(`#rc-${id}`)?.value?.trim() ?? '';
@@ -376,8 +406,10 @@ function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conn
 async function connRun(id, what) {
   const c = state.conns.find((x) => x.id === id);
   if (!c) return;
-  if (!state.live || state.live.connId !== id) state.live = { connId: id, name: c.name, results: {}, tariffs: null, cards: null };
+  const cab = store.cabinets().find((x) => x.id === c.cabinetId);
+  if (!state.live || state.live.connId !== id) state.live = { connId: id, name: `${cab?.name ?? ''} · ${c.marketplace === 'ozon' ? 'Ozon' : 'WB'}`, cabinetId: c.cabinetId, marketplace: c.marketplace, results: {}, tariffs: null, cards: null };
   const L = state.live;
+  if (c.marketplace === 'ozon') return ozonRun(c, L, what);
   const stamp = () => new Date().toLocaleString('ru-RU');
   const raw = (x) => JSON.stringify(x, null, 1).slice(0, 1800);
   toast('Запрос к WB…');
@@ -394,7 +426,22 @@ async function connRun(id, what) {
     if (k.ok) { state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}. Открыта вкладка «Товары».`); saveConns(); render(); return; }
   } else if (what === 'feedbacks') {
     const r = await live.wbFeedbacks(c.token);
-    L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
+    let imp = '';
+    if (r.ok) {
+      const mid = store.ensureMarketplace('wb', mpName('WB', c.cabinetId), c.cabinetId);
+      let added = 0, skipped = 0;
+      store.batch(() => {
+        for (const f of r.items) {
+          const l = store.one('SELECT product_id FROM listings WHERE marketplace_id = :m AND external_id = :e', { m: mid, e: String(f.nmId) });
+          if (!l || !f.date || !f.rating) { skipped++; continue; }
+          store.upsertReview({ source: 'wb-live', externalId: String(f.id), productId: l.product_id, marketplaceId: mid, date: f.date, rating: f.rating, text: f.text || '' });
+          added++;
+        }
+      });
+      if (added) { persist(); }
+      imp = `, в кабинет загружено ${added}, не сопоставлено с товарами ${skipped} (добавьте карточки на вкладке «Товары»)`;
+    }
+    L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}${imp}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
   } else if (what === 'claims') {
     const r = await live.wbClaims(c.token);
     L.results.claims = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `заявок на возврат: ${r.items.length}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 2) : r.data ?? r.error) };
@@ -402,12 +449,32 @@ async function connRun(id, what) {
   saveConns(); render(); toast('Готово');
 }
 
+const mpName = (label, cabinetId) => (cabinetId === 1 ? label : `${label} · ${store.cabinets().find((c) => c.id === cabinetId)?.name ?? cabinetId}`);
+
+async function ozonRun(c, L, what) {
+  const stamp = () => new Date().toLocaleString('ru-RU');
+  const raw = (x) => JSON.stringify(x, null, 1).slice(0, 1800);
+  toast('Запрос к Ozon…');
+  if (what === 'ping' || what === 'catalog') {
+    const r = await live.ozonProducts(c.clientId, c.token, { maxItems: what === 'ping' ? 1 : 500 });
+    c.check = { ok: r.ok, status: r.status, at: stamp() };
+    L.results[what === 'ping' ? 'ping' : 'products'] = { ok: r.ok, status: r.status, error: r.error,
+      summary: r.ok ? (what === 'ping' ? 'Ozon отвечает, ключ принят' : `товаров: ${r.items.length}`) : r.status === 401 || r.status === 403 ? `ключ или Client-Id не приняты (${r.status})` : r.status === 0 ? 'нет ответа от Ozon (сеть/блокировка)' : `ответ ${r.status}`,
+      raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
+    if (what === 'catalog' && r.ok) { L.cards = r.items; state.tab = 'products'; saveConns(); render(); toast(`Загружено товаров Ozon: ${r.items.length}`); return; }
+  } else {
+    L.results[what] = { ok: false, status: 0, summary: 'для Ozon в демо доступны проверка ключа и список товаров', raw: '' };
+  }
+  saveConns(); render(); toast('Готово');
+}
+
 function addCard(nm) {
   const card = state.live?.cards?.find((x) => String(x.nmId) === String(nm));
   if (!card) return;
-  const wb = store.ensureMarketplace('wb', 'WB');
-  const id = store.ensureProduct(card.vendorCode || `WB-${card.nmId}`, card.title || card.vendorCode || `WB ${card.nmId}`);
-  store.linkListing(id, wb, String(card.nmId));
+  const code = state.live.marketplace === 'ozon' ? 'ozon' : 'wb';
+  const wb = store.ensureMarketplace(code, mpName(code === 'ozon' ? 'Ozon' : 'WB', state.live.cabinetId), state.live.cabinetId);
+  const id = store.ensureProduct(card.vendorCode || `${code.toUpperCase()}-${card.nmId}`, card.title || card.vendorCode || `${code} ${card.nmId}`);
+  store.linkListing(id, wb, String(code === 'ozon' ? card.vendorCode : card.nmId));
   const tr = (state.live.tariffs ?? []).find((x) => x.subjectName === card.subjectName);
   if (tr?.fbs !== undefined) store.setListingInfo(wb, String(card.nmId), { commissionPct: tr.fbs / 100, price: null });
   persist(); render(); toast('Товар добавлен в учёт: продажи по нему будут сопоставляться при загрузке');

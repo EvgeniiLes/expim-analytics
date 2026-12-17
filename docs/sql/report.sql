@@ -1,5 +1,5 @@
 ﻿-- Главный отчёт: прибыль по товарам и площадкам за период.
--- Параметры: :from, :to (YYYY-MM-DD, включительно), :m - id кабинета (площадки) или NULL для всех.
+-- Параметры: :from, :to (YYYY-MM-DD, включительно), :c - id кабинета магазина или NULL для всех.
 -- Выручка - за вычетом возвратов; себестоимость - по FIFO-партиям (fifo_allocations);
 -- возврат уменьшает и выручку, и себестоимость на ту же партию.
 SELECT
@@ -16,6 +16,6 @@ SELECT
 FROM v_ledger l
 JOIN products     p ON p.id = l.product_id
 JOIN marketplaces m ON m.id = l.marketplace_id
-WHERE l.date BETWEEN :from AND :to AND (:m IS NULL OR l.marketplace_id = :m)
+WHERE l.date BETWEEN :from AND :to AND (:c IS NULL OR l.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c))
 GROUP BY p.id, m.id
 ORDER BY p.name, m.name;

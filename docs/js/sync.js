@@ -61,7 +61,7 @@ function applyOpenOrders(store, asOf) {
 // Цены и комиссии по тарифу из каталога площадок.
 export function syncCatalog(store) {
   const cat = catalogApi();
-  const mps = new Map(store.marketplaces().map((m) => [m.code, m.id]));
+  const mps = new Map(store.marketplaces().filter((m) => m.cabinet_id === 1).map((m) => [m.code, m.id]));
   let n = 0;
   for (const it of cat.ozon) { store.setListingInfo(mps.get('ozon'), it.offer_id, { commissionPct: it.commission_pct, price: it.price }); n++; }
   for (const it of cat.wb) { store.setListingInfo(mps.get('wb'), it.nmId, { commissionPct: it.commission_pct, price: it.price }); n++; }

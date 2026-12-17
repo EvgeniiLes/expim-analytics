@@ -203,7 +203,7 @@ export function products(ctx) {
   for (const l of store.lots()) lastCost.set(l.product_id, l.unit_cost);
   const stockBy = new Map();
   for (const l of store.stock(state.asOf)) stockBy.set(l.product_id, (stockBy.get(l.product_id) ?? 0) + l.remaining);
-  const infos = store.listingsInfo().filter((l) => !store.mpScope || l.marketplace_id === store.mpScope);
+  const infos = store.listingsInfo().filter((l) => !store.mpScope || l.cabinet_id === store.mpScope);
   const rows = infos.map((l) => {
     const a = r90.get(`${l.product_id}:${l.marketplace_id}`), b = r30.get(`${l.product_id}:${l.marketplace_id}`);
     const fact = a && a.revenue ? a.commission / a.revenue : null;
@@ -217,12 +217,13 @@ export function products(ctx) {
   });
   const live = state.live;
   const tariffBy = new Map((live?.tariffs ?? []).map((x) => [x.subjectName, x]));
-  const known = new Set(infos.concat(store.listingsInfo()).filter((l) => l.code === 'wb').map((l) => String(l.external_id)));
+  const liveCode = live?.marketplace === 'ozon' ? 'ozon' : 'wb';
+  const known = new Set(store.listingsInfo().filter((l) => l.code === liveCode && l.cabinet_id === live?.cabinetId).map((l) => String(l.external_id)));
   const cards = (live?.cards ?? []).slice(0, 100).map((c) => {
     const tr = tariffBy.get(c.subjectName);
     return [esc(c.nmId), esc(c.vendorCode), esc(c.title ?? ''), esc(c.subjectName ?? ''),
       tr ? `FBO ${num(tr.fbo, 1)}% · FBS ${num(tr.fbs, 1)}% · DBS ${num(tr.dbs, 1)}%` : '—',
-      known.has(String(c.nmId)) ? chip('в учёте', 'good') : `<button class="ghost" data-act="card-add" data-nm="${esc(c.nmId)}">Добавить в учёт</button>`];
+      known.has(String(liveCode === 'ozon' ? c.vendorCode : c.nmId)) ? chip('в учёте', 'good') : `<button class="ghost" data-act="card-add" data-nm="${esc(c.nmId)}">Добавить в учёт</button>`];
   });
   return `
     <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
@@ -230,8 +231,8 @@ export function products(ctx) {
       <div class="actions"><button data-act="sync-catalog">Подтянуть каталог и тарифы из API</button></div></div>
     <section class="card">${table(['Товар', 'Площадка', 'ID на площадке', 'Цена', 'Комиссия по тарифу', 'Комиссия факт (90 дн.)', 'Расхождение', 'Продано за 30 дн.', 'Прибыль за 30 дн.', 'Маржа', 'Последняя закупка', 'Остаток (склад)'], rows)}
       <p class="muted">${state.dataset === 'year' ? 'В демо тарифы и цены генерируются имитацией API, это не актуальные комиссии WB и Ozon. ' : ''}Подключите боевой кабинет на вкладке «API», чтобы подтянуть настоящие карточки и тарифы WB.</p></section>
-    ${live?.cards ? `<section class="card" style="margin-top:14px"><h2>Карточки из кабинета WB: ${esc(live.name)} <small class="muted">${num(live.cards.length)} шт., комиссии по предмету из тарифов WB</small></h2>
-      ${table(['nmID', 'Артикул', 'Название', 'Предмет', 'Комиссия по тарифу', ''], cards)}
+    ${live?.cards ? `<section class="card" style="margin-top:14px"><h2>Товары из подключения: ${esc(live.name)} <small class="muted">${num(live.cards.length)} шт.${liveCode === 'wb' ? ', комиссии по предмету из тарифов WB' : ''}</small></h2>
+      ${table(['ID', 'Артикул', 'Название', 'Предмет', 'Комиссия по тарифу', ''], cards)}
       ${live.cards.length > 100 ? '<p class="muted">Показаны первые 100.</p>' : ''}</section>` : ''}`;
 }
 
@@ -493,37 +494,45 @@ export function api(ctx) {
       <button data-sync="repeat" class="ghost">Повторить загрузку (те же данные)</button>
       <button data-sync="backdated" class="ghost">Правка задним числом + возврат</button></div>`;
 
-  const demoConns = [{ id: 'demo-ozon', marketplace: 'Ozon', name: 'Ozon · демо-данные', demo: true }, { id: 'demo-wb', marketplace: 'WB', name: 'WB · демо-данные', demo: true }];
-  const connRow = (c) => c.demo
-    ? [esc(c.name), esc(c.marketplace), chip('демо', 'warn'), 'имитация API', chip('активно', 'good'), '<small class="muted">данные подтягиваются кнопкой ниже</small>']
-    : [esc(c.name), esc(c.marketplace), chip('боевой · чтение', 'good'), esc(maskToken(c.token)),
-       c.check ? chip(c.check.ok ? `ок · ${c.check.at}` : `ошибка ${c.check.status || ''} · ${c.check.at}`, c.check.ok ? 'good' : 'bad') : chip('не проверялось', ''),
-       `<div class="actions" style="margin:0"><button class="ghost" data-act="conn-run" data-what="ping" data-id="${c.id}">Проверить</button>
-         <button class="ghost" data-act="conn-run" data-what="catalog" data-id="${c.id}">Карточки и комиссии</button>
-         <button class="ghost" data-act="conn-run" data-what="feedbacks" data-id="${c.id}">Отзывы</button>
-         <button class="ghost" data-act="conn-run" data-what="claims" data-id="${c.id}">Заявки на возврат</button>
-         <button class="danger" data-act="conn-delete" data-id="${c.id}">Удалить</button></div>`];
   const live = state.live;
   const liveCard = live ? `<section class="card" style="margin-bottom:14px"><h2>Ответы боевого API: ${esc(live.name)}</h2>
       <p class="muted">Только чтение. Если ответ не тот, что ожидается (другой статус или формат), он виден здесь целиком, по нему можно быстро поправить интеграцию.</p>
-      ${Object.entries(live.results).map(([k, v]) => `<details open><summary><b>${esc(k)}</b> · ${v.ok ? '<span class="pos">ок</span>' : `<span class="neg">ошибка ${v.status || esc(v.error)}</span>`} · ${esc(v.summary ?? '')}</summary>
+      ${Object.entries(live.results).map(([k, v]) => `<details open><summary><b>${esc(k)}</b> · ${v.ok ? '<span class="pos">ок</span>' : `<span class="neg">ошибка ${v.status || esc(v.error ?? '')}</span>`} · ${esc(v.summary ?? '')}</summary>
         <pre class="sql">${esc(v.raw ?? '')}</pre></details>`).join('')}</section>` : '';
+  const mine = state.conns.filter((c) => c.dataset === state.dataset);
+  const connRow = (c) => [c.marketplace === 'ozon' ? 'Ozon' : 'Wildberries', chip('боевой · чтение', 'good'), esc(maskToken(c.token)),
+    c.check ? chip(c.check.ok ? `ок · ${c.check.at}` : `ошибка ${c.check.status || ''} · ${c.check.at}`, c.check.ok ? 'good' : 'bad') : chip('не проверялось', ''),
+    `<div class="actions" style="margin:0"><button class="ghost" data-act="conn-run" data-what="ping" data-id="${c.id}">Проверить</button>
+      <button class="ghost" data-act="conn-run" data-what="catalog" data-id="${c.id}">${c.marketplace === 'ozon' ? 'Товары' : 'Карточки и комиссии'}</button>
+      ${c.marketplace === 'wb' ? `<button class="ghost" data-act="conn-run" data-what="feedbacks" data-id="${c.id}">Отзывы</button>
+      <button class="ghost" data-act="conn-run" data-what="claims" data-id="${c.id}">Заявки на возврат</button>` : ''}
+      <button class="danger" data-act="conn-delete" data-id="${c.id}">Удалить</button></div>`];
+  const cabCard = (cab) => {
+    const own = mine.filter((c) => c.cabinetId === cab.id);
+    const demo = cab.id === 1 ? [['Ozon', chip('демо', 'warn'), 'имитация API', chip('активно', 'good'), '<small class="muted">данные подтягиваются кнопкой ниже</small>'],
+      ['Wildberries', chip('демо', 'warn'), 'имитация API', chip('активно', 'good'), '<small class="muted">данные подтягиваются кнопкой ниже</small>']] : [];
+    const rows = [...demo, ...own.map(connRow)];
+    return `<div class="cab-card"><div class="card-head"><h3 style="margin:0">${esc(cab.name)}${String(store.mpScope) === String(cab.id) ? ' <span class="chip good">выбран</span>' : ''}</h3>
+        <div class="actions" style="margin:0">${cab.id !== 1 ? `<button class="danger" data-act="cabinet-delete" data-id="${cab.id}">Удалить кабинет</button>` : ''}</div></div>
+      ${rows.length ? table(['Площадка', 'Режим', 'Ключ', 'Статус', 'Действия'], rows) : '<p class="muted">Подключений нет. Добавьте Wildberries или Ozon.</p>'}
+      <form class="f f-conn" id="f-conn" data-cab="${cab.id}">
+        <input type="hidden" name="cabinetId" value="${cab.id}">
+        <div class="row" style="grid-template-columns:1fr 1fr 2fr">
+          <label>Площадка<select name="marketplace"><option value="wb">Wildberries</option><option value="ozon">Ozon</option></select></label>
+          <label>Client-Id (только Ozon)<input name="clientId" autocomplete="off" placeholder="для Ozon"></label>
+          <label>Токен / Api-Key (только чтение)<input type="password" name="token" autocomplete="off" required placeholder="вставьте ключ из личного кабинета"></label></div>
+        <button>Добавить подключение в «${esc(cab.name)}»</button></form></div>`;
+  };
 
   return `
     <div class="banner info">🔐 <b>Про ключи API.</b> На боевом сервере все ключи (Ozon, Wildberries, модель ИИ) <b>вшиты в сам сервис</b>: лежат в переменных окружения или менеджере секретов,
     в браузер и в репозиторий не попадают, а запросы к площадкам и к ИИ делает сервер (автоматически по расписанию, с журналом и повторами).
-    Здесь, в демо, токен можно ввести самому для проверки: он сохраняется только в этом браузере (<code>localStorage</code>) и уходит только на домены Wildberries.
-    Используйте токен <b>только на чтение</b>; записывающих запросов (ответ на отзыв, решение по возврату) в демо нет намеренно.</div>
-    <section class="card" style="margin-bottom:14px"><h2>Подключённые кабинеты</h2>
-      ${table(['Кабинет', 'Площадка', 'Режим', 'Токен', 'Статус', 'Действия'], [...demoConns, ...state.conns].map(connRow))}
-      <h3 style="margin-top:14px">Добавить кабинет</h3>
-      <form class="f" id="f-conn">
-        <div class="row" style="grid-template-columns:1fr 1fr 2fr">
-          <label>Площадка<select name="marketplace"><option value="wb">Wildberries</option><option value="ozon" disabled>Ozon (боевой режим в разработке)</option></select></label>
-          <label>Название<input name="name" placeholder="Например, WB основной" required></label>
-          <label>Токен API (только чтение)<input type="password" name="token" autocomplete="off" required placeholder="вставьте токен из личного кабинета WB"></label></div>
-        <div class="err"></div><button>Добавить кабинет</button></form>
-      <p class="muted">Токен создаётся в личном кабинете WB (Профиль → Настройки → Доступ к API) с галочкой «Только чтение» и категориями: Контент, Тарифы/Общее, Отзывы и вопросы, Возвраты.</p></section>
+    Здесь, в демо, ключ можно ввести самому для проверки: он сохраняется только в этом браузере (<code>localStorage</code>) и уходит только на домены площадок.
+    Используйте ключи <b>только на чтение</b>; записывающих запросов (ответ на отзыв, решение по возврату) в демо нет намеренно.</div>
+    <section class="card" style="margin-bottom:14px"><h2>Кабинеты магазинов</h2>
+      <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений в кабинет загружаются карточки, тарифы и отзывы; продажи и закупки пока приходят только из демо-данных.</p>
+      ${store.cabinets().map(cabCard).join('')}
+      <form class="f" id="f-cabinet" style="margin-top:14px"><div class="row" style="grid-template-columns:2fr 1fr"><label>Новый кабинет<input name="name" required placeholder="Например, ИП Иванов"></label><button>Создать кабинет</button></div></form></section>
     ${liveCard}
     <h2>Загрузка демо-данных</h2>
     ${syncBlock}

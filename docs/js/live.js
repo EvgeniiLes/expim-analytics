@@ -11,15 +11,16 @@ const HOSTS = {
   content: 'https://content-api.wildberries.ru',
   feedbacks: 'https://feedbacks-api.wildberries.ru',
   returns: 'https://returns-api.wildberries.ru',
+  ozon: 'https://api-seller.ozon.ru',
 };
 
-async function call(token, host, path, { method = 'GET', query = null, body = null, fetchImpl = fetch } = {}) {
+async function call(token, host, path, { method = 'GET', query = null, body = null, headers = null, fetchImpl = fetch } = {}) {
   const url = new URL(HOSTS[host] + path);
   for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
   try {
     const res = await fetchImpl(url, {
       method,
-      headers: { Authorization: token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...(headers ?? { Authorization: token }), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
     const text = await res.text();
@@ -75,4 +76,24 @@ export async function wbClaims(token, { fetchImpl } = {}) {
   const r = await call(token, 'returns', '/api/v1/claims', { fetchImpl, query: { is_archive: false } });
   const list = r.ok ? (r.data?.claims ?? []) : [];
   return { ...r, items: list };
+}
+
+// ───── Ozon Seller API (только чтение): проверка ключа и список товаров ─────
+const ozonHeaders = (clientId, apiKey) => ({ 'Client-Id': String(clientId), 'Api-Key': apiKey });
+
+export function ozonProducts(clientId, apiKey, { maxItems = 500, fetchImpl } = {}) {
+  return (async () => {
+    const items = [];
+    let lastId = '', last = null;
+    for (let page = 0; page < 10 && items.length < maxItems; page++) {
+      last = await call('', 'ozon', '/v3/product/list', { method: 'POST', fetchImpl, headers: ozonHeaders(clientId, apiKey),
+        body: { filter: { visibility: 'ALL' }, last_id: lastId, limit: 100 } });
+      if (!last.ok) return { ...last, items };
+      const batch = last.data?.result?.items ?? [];
+      for (const it of batch) items.push({ nmId: it.product_id, vendorCode: it.offer_id, title: it.offer_id, subjectName: '', barcodes: [] });
+      lastId = last.data?.result?.last_id ?? '';
+      if (!lastId || batch.length < 100) break;
+    }
+    return { ...last, items };
+  })();
 }

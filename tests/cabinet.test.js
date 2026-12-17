@@ -7,14 +7,41 @@ import { forecast30 } from '../docs/js/analytics.js';
 
 const sum = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
 
-test('фильтр кабинета: Ozon + WB дают то же, что «все»', async () => {
+test('кабинеты: данные изолированы, «все» = сумма кабинетов', async () => {
   const s = await newStore();
-  const all = totals(s.report(...ALL));
-  const parts = s.marketplaces().map((m) => { s.mpScope = m.id; return totals(s.report(...ALL)); });
+  const all0 = totals(s.report(...ALL));
+  const cab2 = s.addCabinet('Магазин 2');
+  const wb2 = s.ensureMarketplace('wb', 'WB · Магазин 2', cab2);
+  const prod = s.one('SELECT id FROM products ORDER BY id LIMIT 1').id;
+  s.upsertPurchase({ source: 'erp', externalId: 'P-X', productId: prod, date: '2026-11-01', qty: 10, unitCost: 100 });
+  s.upsertSale({ source: 'wb2', externalId: 'S1', productId: prod, marketplaceId: wb2, date: '2026-12-09', qty: 2, unitPrice: 500 });
+  const sumAll = totals(s.report(...ALL));
+  s.mpScope = cab2; const c2 = totals(s.report(...ALL));
+  s.mpScope = 1; const c1 = totals(s.report(...ALL));
   s.mpScope = null;
-  assert.equal(Math.round(sum(parts, 'revenue')), all.revenue);
-  assert.equal(Math.round(sum(parts, 'profit')), all.profit);
-  assert.equal(all.revenue, 6900);
+  assert.equal(c2.revenue, 1000);
+  assert.equal(c1.revenue, all0.revenue, 'в демо-кабинете ничего не изменилось');
+  assert.equal(sumAll.revenue, c1.revenue + c2.revenue);
+  assert.equal(all0.revenue, 6900);
+  s.mpScope = cab2;
+  assert.equal(s.series({ from: ALL[0], to: ALL[1], bucket: 'month' }).reduce((x, r) => x + r.revenue, 0), 1000);
+  s.mpScope = null;
+});
+
+test('кабинет: создание, уникальное имя, удаление только пустого', async () => {
+  const s = await newStore();
+  const id = s.addCabinet('Пустой');
+  assert.throws(() => s.addCabinet('Пустой'), /уже есть/);
+  assert.throws(() => s.addCabinet('  '), /название/);
+  assert.throws(() => s.deleteCabinet(1), /Демо/);
+  s.deleteCabinet(id);
+  assert.equal(s.cabinets().length, 1);
+  const c2 = s.addCabinet('С продажей');
+  const m = s.ensureMarketplace('wb', 'WB · С продажей', c2);
+  const prod = s.one('SELECT id FROM products ORDER BY id LIMIT 1').id;
+  s.upsertPurchase({ source: 'erp', externalId: 'P-Y', productId: prod, date: '2026-11-01', qty: 5, unitCost: 10 });
+  s.upsertSale({ source: 'wb2', externalId: 'S2', productId: prod, marketplaceId: m, date: '2026-12-09', qty: 1, unitPrice: 100 });
+  assert.throws(() => s.deleteCabinet(c2), /нельзя/);
 });
 
 test('заявка на возврат: до одобрения в учёт не попадает, после одобрения пересчитывает', async () => {
