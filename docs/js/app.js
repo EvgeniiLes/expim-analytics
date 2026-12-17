@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.14';
+const BUILD = '2026-12-17.15';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -30,7 +30,7 @@ const state = {
     const s = localStorage.getItem(KEY_DATASET);
     const hasConns = (localStorage.getItem('expim-connections') || '[]') !== '[]';
     if (hasConns && !localStorage.getItem('expim-live-default')) { localStorage.setItem('expim-live-default', '1'); return 'live'; }
-    return ['live', 'task', 'year'].includes(s) ? s : 'year';
+    return ['live', 'task', 'year'].includes(s) ? s : 'task';
   })(),
   tab: 'overview', preset: 'all', from: '', to: '', asOf: '', worldEnd: WORLD_END,
   cmpMode: 'off', cmpCustom: ['', ''], cmpPeriod: null,
@@ -330,6 +330,17 @@ function onAppSubmit(e) {
     syncConnection(state.conns[state.conns.length - 1].id);
     return;
   }
+  if (f.id === 'f-cost') {
+    const price = +v.price, pid = +v.product;
+    if (!(price > 0)) { toast('Введите закупочную цену больше нуля'); return; }
+    // По кабинету отдельная партия: у каждого кабинета свой склад.
+    const per = store.all('SELECT m.cabinet_id AS cab, SUM(s.qty) AS q, MIN(s.date) AS d FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE s.product_id = :p GROUP BY m.cabinet_id', { p: pid });
+    if (!per.length) { toast('По этому товару ещё нет продаж'); return; }
+    for (const s of per) store.upsertPurchase({ source: 'start-cost', externalId: `start-${pid}-${s.cab}`, productId: pid, date: s.d, qty: s.q, unitCost: price, cabinetId: s.cab });
+    afterDataChange();
+    toast('Себестоимость задана: прибыль пересчитана. Настоящие закупки добавляйте на вкладке «Операции».');
+    return;
+  }
   const err = f.querySelector('.err');
   err.textContent = '';
   const before = totals(store.report(state.from, state.to)).profit;
@@ -525,17 +536,22 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
     let imp = '';
     if (r.ok) {
       const mid = store.ensureMarketplace('wb', mpName('WB', c.cabinetId), c.cabinetId);
-      let added = 0, skipped = 0;
+      let added = 0, skipped = 0, made = 0;
       store.batch(() => {
         for (const f of r.items) {
-          const l = store.one('SELECT product_id FROM listings WHERE marketplace_id = :m AND external_id = :e', { m: mid, e: String(f.nmId) });
+          let l = store.one('SELECT product_id FROM listings WHERE marketplace_id = :m AND external_id = :e', { m: mid, e: String(f.nmId) });
+          if (!l && f.nmId && f.date && f.rating) {
+            const pid = store.ensureProduct(f.article || `WB-${f.nmId}`, f.product || f.article || `WB ${f.nmId}`);
+            store.linkListing(pid, mid, String(f.nmId));
+            l = { product_id: pid }; made++;
+          }
           if (!l || !f.date || !f.rating) { skipped++; continue; }
           store.upsertReview({ source: 'wb-live', externalId: String(f.id), productId: l.product_id, marketplaceId: mid, date: f.date, rating: f.rating, text: f.text || '' });
           added++;
         }
       });
       if (added) { persist(); }
-      imp = `, в кабинет загружено ${added}, не сопоставлено с товарами ${skipped} (добавьте карточки на вкладке «Товары»)`;
+      imp = `, в кабинет загружено ${added}${made ? `, из них товаров создано по отзывам: ${made}` : ''}${skipped ? `, пропущено без товара или оценки: ${skipped}` : ''}`;
     }
     L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}${imp}` : errText(r), raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
   } else if (what === 'sales') {
@@ -661,7 +677,7 @@ async function syncConnection(id, { silent = false, force = false } = {}) {
       const L = state.live?.connId === id ? state.live : null;
       const r = L?.results[step.name];
       if (!r) continue;
-      c.report.map[step.name] = { ok: !!r.ok, text: String(r.summary ?? '').slice(0, 260) };
+      c.report.map[step.name] = { ok: !!r.ok, status: r.status ?? 0, text: String(r.summary ?? '').slice(0, 260) };
       if (r.ok) { s.tries = 0; s.rateUntil = 0; s.nextAt = Date.now() + step.every; }
       else if (r.status === 429) {
         s.tries++;

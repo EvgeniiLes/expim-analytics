@@ -135,3 +135,31 @@ small.muted, td small { color: var(--muted); }
 td input[type=number] { width: 90px; }
 
 [hidden] { display: none !important; }
+
+/* Статус загрузки, ввод закупочной цены */
+.st-head { margin-bottom: 6px; }
+.steps { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 6px; }
+.steps li { display: flex; gap: 8px; align-items: flex-start; }
+.steps .st-icon { width: 20px; flex: none; text-align: center; font-weight: 700; }
+.steps li.pos .st-icon { color: var(--pos); } .steps li.neg .st-icon { color: var(--neg); } .steps li.warn .st-icon { color: var(--warn-ink); }
+.steps details { margin-top: 2px; } .steps summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.steps small { display: block; margin-top: 4px; word-break: break-word; color: var(--muted); }
+b.warn { color: var(--warn-ink); }
+form.cost-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line); }
+form.cost-row b { flex: 1 1 200px; }
+form.cost-row input[name=price] { width: 190px; }
+
+/* Телефон: шапка не липнет, показатели в два столбца, таблицы листаются, кнопки удобно нажимать */
+@media (max-width: 700px) {
+  .top { position: static; }
+  .top-in { padding: 10px 12px 0; gap: 8px; }
+  .period { gap: 6px; } .period label { flex: 1 1 140px; } .period select, .period input { width: 100%; }
+  main { padding: 12px; }
+  .kpis { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .kpi { padding: 10px 12px; } .kpi .value { font-size: 19px; }
+  .two { grid-template-columns: 1fr; }
+  .card { padding: 12px; overflow-x: auto; }
+  .tabs button { padding: 12px 12px; }
+  button { min-height: 40px; }
+  .bar-row { grid-template-columns: 90px 1fr 80px; }
+}

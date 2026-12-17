@@ -210,7 +210,7 @@ export class Store {
   // Продажи, на которые не хватило товара: себестоимость по ним занижена.
   shortages() {
     return this.all(
-      `SELECT s.id AS sale_id, s.date, p.name AS product, m.name AS marketplace, s.qty,
+      `SELECT s.id AS sale_id, s.product_id, s.date, p.name AS product, m.name AS marketplace, s.qty,
               s.qty - COALESCE((SELECT SUM(a.qty) FROM fifo_allocations a WHERE a.sale_id = s.id AND a.return_id IS NULL), 0) AS missing
          FROM sales s JOIN products p ON p.id = s.product_id JOIN marketplaces m ON m.id = s.marketplace_id
         WHERE missing > 0 AND (:c IS NULL OR s.marketplace_id IN (SELECT id FROM marketplaces WHERE cabinet_id = :c)) ORDER BY s.date`, { c: this.mpScope });

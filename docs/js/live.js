@@ -83,7 +83,7 @@ export async function wbCards(token, { maxCards = 500, fetchImpl } = {}) {
 export async function wbFeedbacks(token, { answered = false, take = 100, fetchImpl } = {}) {
   const r = await call(token, 'feedbacks', '/api/v1/feedbacks', { fetchImpl, query: { isAnswered: answered, take, skip: 0 } });
   const list = r.ok ? (r.data?.data?.feedbacks ?? []) : [];
-  return { ...r, items: list.map((f) => ({ id: f.id, nmId: f.productDetails?.nmId, product: f.productDetails?.productName, rating: f.productValuation,
+  return { ...r, items: list.map((f) => ({ id: f.id, nmId: f.productDetails?.nmId, product: f.productDetails?.productName, article: f.productDetails?.supplierArticle, rating: f.productValuation,
     text: [f.text, f.pros && `Плюсы: ${f.pros}`, f.cons && `Минусы: ${f.cons}`].filter(Boolean).join(' '), date: (f.createdDate ?? '').slice(0, 10), answered: !!f.answer })) };
 }
 

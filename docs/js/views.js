@@ -37,6 +37,21 @@ const bucketLabels = (keys, bucket) => keys.map((k) => (bucket === 'month' ? mon
 
 // ───────────── Обзор ─────────────
 // Состояние загрузки из API у выбранного кабинета: что пришло и что нет.
+const hhmm = (ts) => {
+  const d = new Date(ts), today = new Date();
+  const t = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === today.toDateString() ? t : `${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} ${t}`;
+};
+// Человеческий текст вместо ответа площадки; сырой ответ остаётся в «Подробности».
+function stepView(r, s, now) {
+  const rate = r.status === 429 || /^429/.test(r.text ?? '');
+  const auth = r.status === 401 || /^401/.test(r.text ?? '');
+  if (r.ok) return { icon: '✓', cls: 'pos', text: r.text };
+  if (rate) return { icon: '⏳', cls: 'warn', text: `WB ограничил частоту запросов. ${s?.nextAt > now ? `Повтор в ${hhmm(s.nextAt)}, приложение сделает его само.` : 'Скоро повторим.'}` };
+  if (auth) return { icon: '✕', cls: 'neg', text: 'Токен не принят площадкой: проверьте токен и его права (только чтение).' };
+  return { icon: '✕', cls: 'neg', text: `Не удалось загрузить${s?.nextAt > now ? `, повтор в ${hhmm(s.nextAt)}` : ''}.` };
+}
+// Состояние загрузки из API у выбранного кабинета: что пришло и что нет.
 function cabinetStatus(store, state) {
   const cab = store.mpScope;
   if (store.live && !state.conns.length) return '<div class="banner">Набор «Мои данные» пуст: здесь только то, что придёт из ваших кабинетов. <button data-goto="api">Добавить подключение</button></div>';
@@ -45,17 +60,14 @@ function cabinetStatus(store, state) {
   const conns = state.conns.filter((c) => (!cab || c.cabinetId === cab) && names.has(c.cabinetId));
   if (!conns.length) return `<div class="banner">Кабинет «${esc(names.get(cab) ?? '')}» без подключений: данных нет. <button class="ghost" data-goto="api">Добавить подключение</button></div>`;
   return conns.map((c) => {
-    const LABEL = { cards: 'карточки', sales: 'продажи и возвраты', feedbacks: 'отзывы', tariffs: 'тарифы', products: 'товары' };
+    const LABEL = { cards: 'Карточки', sales: 'Продажи и возвраты', feedbacks: 'Отзывы', tariffs: 'Тарифы комиссий', products: 'Товары' };
     const now = Date.now();
-    const items = Object.entries(c.report?.map ?? {}).map(([k, r]) => {
-      const s = c.steps?.[k];
-      const wait = !r.ok && s?.nextAt > now ? ` · повтор через ${Math.max(1, Math.ceil((s.nextAt - now) / 60000))} мин` : '';
-      return { k: LABEL[k] ?? k, ok: r.ok, text: r.text + wait };
-    });
+    const items = Object.entries(c.report?.map ?? {}).map(([k, r]) => ({ k: LABEL[k] ?? k, raw: r.text, ...stepView(r, c.steps?.[k], now), ok: r.ok }));
     const bad = items.filter((i) => !i.ok);
-    const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !c.report?.map || !items.length ? '<b>Загрузка из API ещё не завершалась.</b>' : bad.length ? `<b class="neg">Загрузка из API: есть ошибки</b> (${esc(c.report.at)})` : `<b class="pos">Загрузка из API прошла</b> (${esc(c.report.at)})`;
-    return `<div class="banner ${bad.length ? '' : 'info'}">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(names.get(c.cabinetId))}»: ${head}
-      <ul style="margin:6px 0 8px">${items.map((i) => `<li class="${i.ok ? '' : 'neg'}"><b>${esc(i.k)}</b>: ${esc(i.text)}</li>`).join('')}</ul>
+    const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !items.length ? '<b>Загрузка из API ещё не завершалась.</b>'
+      : bad.length ? `<b class="warn">Часть данных ещё грузится</b> <span class="muted">(обновлено ${esc(c.report.at)})</span>` : `<b class="pos">Всё загружено</b> <span class="muted">(${esc(c.report.at)})</span>`;
+    return `<div class="banner ${bad.length ? '' : 'info'}"><div class="st-head">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(names.get(c.cabinetId))}»: ${head}</div>
+      <ul class="steps">${items.map((i) => `<li class="${i.cls}"><span class="st-icon">${i.icon}</span><span><b>${esc(i.k)}</b> — ${esc(i.text)}${i.ok ? '' : `<details><summary>Подробности</summary><small>${esc(i.raw)}</small></details>`}</span></li>`).join('')}</ul>
       <button data-act="conn-sync" data-id="${c.id}" ${c.syncing ? 'disabled' : ''}>Загрузить сейчас</button> <button class="ghost" data-act="diag">Скопировать диагностику</button>${state.diag ? `<pre class="sql" style="margin-top:8px">${esc(state.diag)}</pre>` : ''}</div>`;
   }).join('');
 }
@@ -82,12 +94,17 @@ export function overview(ctx) {
     if (best.length) insights.push(`Больше всего прибыли приносит <b>${esc(best[0].product)}</b>: ${money(best[0].profit)}${best.length > 1 ? `; меньше всего — ${esc(best.at(-1).product)}: ${money(best.at(-1).profit)}` : ''}.`);
     const biggest = ['commission', 'logistics', 'ads'].map((k) => [k, t[k]]).sort((a, b) => b[1] - a[1])[0];
     insights.push(`Самая крупная статья расходов — ${LABEL[biggest[0]].toLowerCase()} (${money(biggest[1])}, ${pct(biggest[1] / t.expenses)} расходов)${topExp ? `; дороже всего обходится ${esc(topExp.marketplace)}: ${money(topExp.expenses)}, ${pct(topExp.expenses / (topExp.revenue || 1))} его выручки` : ''}.`);
-  } else insights.push('За выбранный период продаж нет.');
+  } else {
+    const waiting = store.live && state.conns.some((c) => c.steps?.sales?.nextAt > Date.now());
+    const at = waiting ? Math.min(...state.conns.filter((c) => c.steps?.sales?.nextAt > Date.now()).map((c) => c.steps.sales.nextAt)) : 0;
+    insights.push(waiting ? `Продажи ещё не загружены: WB ограничил частоту запросов, повтор в <b>${hhmm(at)}</b>. Страница должна быть открыта, дальше всё придёт само. Подробности в блоке загрузки выше.` : 'За выбранный период продаж нет.');
+  }
   if (cmpEmpty) insights.push('За период сравнения в данных нет операций, поэтому сравнение не показано.');
   insights.push(st.qty ? `В товарных остатках на ${day(state.to)} заморожено <b>${money(st.value)}</b> (${num(st.qty)} шт.).` : `На ${day(state.to)} остатков на складе нет.`);
 
+  const TIPS = { 'Выручка': 'Сумма продаж за период минус возвраты покупателям', 'Себестоимость': 'Закупочная стоимость проданных единиц по FIFO: сначала списываются самые старые партии', 'Расходы площадок': 'Комиссия + логистика + реклама по продажам периода', 'Прибыль': 'Выручка − себестоимость − расходы площадок', 'Маржинальность': 'Прибыль ÷ выручка', 'Деньги в остатках': 'Остаток товара на складе × закупочная цена его партий (FIFO)' };
   const kpi = (label, value, attrs, hint, cls = '', d = '') =>
-    `<button class="kpi" ${attrs}><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="hint">${hint}</div>${d ? `<div class="hint">${d}</div>` : ''}</button>`;
+    `<button class="kpi" title="${TIPS[label] ?? ''}" ${attrs}><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="hint">${hint}</div>${d ? `<div class="hint">${d}</div>` : ''}</button>`;
   const dd = (k, o) => (cmp ? `${dl(cmp.delta[k], o)} <span class="muted">к ${cmp.b[k] !== undefined && k !== 'margin' ? money(cmp.b[k]) : ''}</span>` : '');
 
   // график
@@ -104,7 +121,7 @@ export function overview(ctx) {
 
   return `
     ${cabinetStatus(store, state)}
-    ${sh.length ? `<div class="banner">⚠ Есть продажи без полного остатка на складе (${sh.length}): себестоимость по ним посчитана не полностью, поэтому прибыль завышена. <a href="#" data-goto="stock">Показать</a></div>` : ''}
+    ${sh.length ? (store.live ? `<div class="banner">⚠ Себестоимость не задана у ${new Set(sh.map((x) => x.product_id)).size} товаров: прибыль и маржа завышены. <button data-goto="products">Задать закупочную цену</button></div>` : `<div class="banner">⚠ Есть продажи без полного остатка на складе (${sh.length}): себестоимость по ним посчитана не полностью, поэтому прибыль завышена. <a href="#" data-goto="stock">Показать</a></div>`) : ''}
     <div class="insights"><h3>Главное за период ${day(state.from)} — ${day(state.to)}</h3><ul>${insights.map((i) => `<li>${i}</li>`).join('')}</ul></div>
     <div class="grid kpis">
       ${kpi('Выручка', money(t.revenue), 'data-drill="revenue" data-title="Выручка"', 'за вычетом возвратов', '', dd('revenue'))}
@@ -250,7 +267,13 @@ export function products(ctx) {
       tr ? `FBO ${num(tr.fbo, 1)}% · FBS ${num(tr.fbs, 1)}% · DBS ${num(tr.dbs, 1)}%` : '—',
       known.has(String(liveCode === 'ozon' ? c.vendorCode : c.nmId)) ? chip('в учёте', 'good') : `<button class="ghost" data-act="card-add" data-nm="${esc(c.nmId)}">Добавить в учёт</button>`];
   });
+  const noCost = new Map();
+  for (const x of store.shortages()) noCost.set(x.product_id, x.product);
+  const costCard = noCost.size ? `<section class="card" style="margin-bottom:14px"><h2>Себестоимость не задана <small class="muted">${noCost.size} шт.</small></h2>
+      <p class="muted" style="margin:0 0 8px">Продажи пришли без закупок, поэтому прибыль завышена. Укажите закупочную цену за единицу: на проданное количество создастся стартовая партия. Настоящие поступления добавляйте на вкладке «Операции».</p>
+      ${[...noCost].map(([pid, name]) => `<form class="f cost-row" id="f-cost"><input type="hidden" name="product" value="${pid}"><input type="hidden" name="cab" value="${store.mpScope ?? 1}"><b>${esc(name)}</b><input name="price" type="number" min="0.01" step="0.01" required placeholder="Закупка за 1 шт., ₽" aria-label="Закупочная цена ${esc(name)}"><button>Задать</button></form>`).join('')}</section>` : '';
   return `
+    ${costCard}
     <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
       <p class="muted" style="margin:4px 0 0">Список товаров из учёта с ценами и комиссиями площадок. «Комиссия по тарифу» приходит из API каталога, «факт» считается по реальным расходам за 90 дней: расхождение показывает, что площадка берёт не то, что заявлено.</p></div>
       <div class="actions"><button data-act="sync-catalog">${store.mpScope && store.mpScope !== 1 ? 'Подтянуть товары из API кабинета' : 'Подтянуть каталог и тарифы из API'}</button></div></div>
