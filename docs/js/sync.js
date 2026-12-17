@@ -1,11 +1,12 @@
 ﻿// Загрузка данных "из API" в базу: справочник товаров и инкрементальная синхронизация с курсором.
 import { CATALOG, WORLD_START } from './datagen.js';
-import { erpPurchases, erpOpenOrders, ozonApi, wbApi } from './mockapi.js';
+import { erpPurchases, erpOpenOrders, catalogApi, ozonApi, wbApi } from './mockapi.js';
 import { normalizeOzon, normalizeOzonReturns, normalizeOzonReviews, normalizeWb, normalizeWbReviews } from './adapters.js';
 import { ingest } from './ingest.js';
 import { addDays } from './periods.js';
 
-const OVERLAP_DAYS = 7; // каждый раз захватываем неделю назад: площадки правят данные задним числом
+const PENDING_DAYS = 10; // возвраты свежее этого срока считаются заявками и ждут решения продавца
+const OVERLAP_DAYS = 14; // захватываем две недели назад: площадки правят данные, а заявки закрываются сами
 
 export function loadCatalog(store) {
   const ozon = store.ensureMarketplace('ozon', 'Ozon');
@@ -30,7 +31,10 @@ export function syncFromApi(store, { to, fromOverride = null }) {
     ...normalizeOzon(oz.postings), ...normalizeOzonReturns(oz.returns), ...normalizeOzonReviews(oz.reviews),
     ...normalizeWb(wbr.sales), ...normalizeWbReviews(wbr.feedbacks),
   ];
+  const cut = addDays(to, -PENDING_DAYS);
+  for (const ev of events) if (ev.kind === 'return' && ev.date > cut) ev.pending = true;
   const res = ingest(store, events);
+  syncCatalog(store);
   applyOpenOrders(store, to);
   if (!cursor || to > cursor) store.setSetting('api_cursor', to);
   store.logSync({ at: new Date().toLocaleString('ru-RU'), source: 'ozon+wb+erp', scenario: `API ${from} — ${to}`, ...pickCounts(res) });
@@ -52,4 +56,14 @@ function applyOpenOrders(store, asOf) {
     const o = byProduct.get(p.id);
     store.setIncoming(p.id, o?.qty ?? 0, o?.date ?? null);
   }
+}
+
+// Цены и комиссии по тарифу из каталога площадок.
+export function syncCatalog(store) {
+  const cat = catalogApi();
+  const mps = new Map(store.marketplaces().map((m) => [m.code, m.id]));
+  let n = 0;
+  for (const it of cat.ozon) { store.setListingInfo(mps.get('ozon'), it.offer_id, { commissionPct: it.commission_pct, price: it.price }); n++; }
+  for (const it of cat.wb) { store.setListingInfo(mps.get('wb'), it.nmId, { commissionPct: it.commission_pct, price: it.price }); n++; }
+  return n;
 }

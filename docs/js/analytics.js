@@ -192,3 +192,28 @@ export function autoReview(store, { from, to, cmp = null, asOf }) {
   if (loss.length) lines.push(`**Партии, которые не окупаются при текущих ценах:** ${loss.length} (${[...new Set(loss.map((l) => l.product))].join(', ')}).`);
   return lines;
 }
+
+// ───────────── Прогноз на 30 дней ─────────────
+// Продажи = скорость × 30, но не больше, чем есть на складе и придёт за этот срок. Деньги на единицу
+// берутся из последних 30 дней. Это оценка по текущей скорости, без сезонности и акций.
+export function forecast30(store, asOf) {
+  const plan = reorderPlan(store, asOf);
+  const per = new Map();
+  for (const r of store.reportAll(addDays(asOf, -29), asOf)) {
+    const o = per.get(r.product_id) ?? { units: 0, revenue: 0, profit: 0 };
+    o.units += r.units; o.revenue += r.revenue; o.profit += r.profit; per.set(r.product_id, o);
+  }
+  const items = plan.map((p) => {
+    const a = per.get(p.product_id) ?? { units: 0, revenue: 0, profit: 0 };
+    const unitRev = a.units > 0 ? a.revenue / a.units : 0, unitProfit = a.units > 0 ? a.profit / a.units : 0;
+    const demand = p.velocity * 30;
+    const arrives = p.incomingDate ? diffDays(asOf, p.incomingDate) : null;
+    const capacity = p.stock + (p.incomingQty && arrives !== null && arrives <= 30 ? p.incomingQty : 0);
+    const units = Math.min(demand, capacity);
+    const lostUnits = Math.max(0, demand - capacity);
+    return { ...p, demand, units, lostUnits, revenue: units * unitRev, profit: units * unitProfit, lostRevenue: lostUnits * unitRev };
+  });
+  const sum = (k) => items.reduce((x, i) => x + i[k], 0);
+  return { items, revenue: sum('revenue'), profit: sum('profit'), lostRevenue: sum('lostRevenue'), lostUnits: sum('lostUnits'),
+    urgent: items.filter((i) => ['out', 'now'].includes(i.status)).length };
+}

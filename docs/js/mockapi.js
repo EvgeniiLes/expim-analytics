@@ -1,7 +1,7 @@
 ﻿// Имитация API: ERP (закупки), Ozon (отправления, возвраты, отзывы), Wildberries (продажи, возвраты, отзывы).
 // Ответы построены на детерминированном "мире" из datagen.js и отдаются по окну дат [from, to],
 // как это делают реальные методы с параметрами периода. Формы ответов упрощены.
-import { generateWorld } from './datagen.js';
+import { generateWorld, CATALOG } from './datagen.js';
 
 let world;
 const W = () => (world ??= generateWorld());
@@ -14,6 +14,15 @@ export function erpPurchases({ from, to }) {
 // Заказы поставщикам, которые размещены к дате asOf, но ещё не пришли.
 export function erpOpenOrders({ asOf }) {
   return { items: W().pos.filter((p) => p.placed <= asOf && p.arrive > asOf) };
+}
+
+// Каталог и тарифы: на реальных площадках цены берутся из методов цен, комиссии из тарифов категории.
+export function catalogApi() {
+  const price = (c) => Math.round((c.price * 1.04) / 10) * 10;
+  return {
+    ozon: CATALOG.map((c) => ({ offer_id: c.ozon, name: c.name, price: price(c), commission_pct: c.comm.ozon })),
+    wb: CATALOG.map((c) => ({ nmId: c.wb, name: c.name, price: price(c), commission_pct: c.comm.wb })),
+  };
 }
 
 export function ozonApi({ from, to }) {

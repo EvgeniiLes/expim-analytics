@@ -45,7 +45,7 @@ export function runTool(store, asOf, name, input) {
 const round = (x) => Math.round(x * 100) / 100;
 const slim = (t) => ({ revenue: t.revenue, cogs: t.cogs, expenses: t.expenses, profit: t.profit, margin: t.margin, units: t.units });
 
-export function systemPrompt({ schemaSql, asOf, period, compare, dataset }) {
+export function systemPrompt({ schemaSql, asOf, period, compare, dataset, cabinet = '' }) {
   return `Ты аналитик управленческой отчётности интернет-магазина на Ozon и Wildberries. Отвечай по-русски, кратко и по делу, для собственника: сначала вывод, потом цифры, потом что делать.
 
 Правила:
@@ -53,6 +53,7 @@ export function systemPrompt({ schemaSql, asOf, period, compare, dataset }) {
 - Указывай период, к которому относится каждая цифра. Деньги в рублях.
 - Прибыль = выручка − себестоимость (FIFO) − комиссия − логистика − реклама. Выручка уже за вычетом возвратов.
 - Дата «сегодня» в данных: ${asOf}. Выбранный в интерфейсе период: ${period[0]} — ${period[1]}${compare ? `; период сравнения: ${compare[0]} — ${compare[1]}` : ''}.
+- Активный кабинет: ${cabinet === 'ozon' ? 'только Ozon (отчёты по продажам, возвратам, отзывам отфильтрованы)' : cabinet === 'wb' ? 'только Wildberries (отчёты по продажам, возвратам, отзывам отфильтрованы)' : 'все кабинеты'}. Остатки, дозаказ и окупаемость считаются по складу целиком.
 - Набор данных: ${dataset === 'year' ? 'демонстрационный, за год (данные сгенерированы, не реальные)' : 'тестовые данные из задания'}.
 - Для запросов SQL используй v_ledger (metric: revenue, cogs, commission, logistics, ads; amount; qty; date; product_id; marketplace_id), products, marketplaces. Для итогов предпочитай готовые инструменты.
 - Предлагай конкретные действия (что заказать и когда, где снизить расходы, какие отзывы обработать). Форматирование: короткие абзацы, списки, таблицы Markdown.

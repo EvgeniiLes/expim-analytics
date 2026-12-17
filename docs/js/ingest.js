@@ -41,7 +41,16 @@ function apply(store, ev) {
     const s = store.one('SELECT id FROM sales WHERE source = :s AND external_id = :e',
       { s: ev.saleSource, e: ev.saleExternalId });
     if (!s) return 'unmapped';
-    return store.upsertReturn({ source: ev.source, externalId: ev.externalId, saleId: s.id, date: ev.date, qty: ev.qty, reason: ev.reason ?? null });
+    const args = { source: ev.source, externalId: ev.externalId, saleId: s.id, date: ev.date, qty: ev.qty, reason: ev.reason ?? null };
+    // Свежие возвраты - это заявки: они ждут решения продавца и в учёт пока не попадают.
+    if (ev.pending) return store.upsertReturnRequest(args);
+    const req = store.one('SELECT id, status FROM return_requests WHERE source = :s AND external_id = :e', { s: ev.source, e: ev.externalId });
+    if (req?.status === 'rejected') return 'unchanged'; // мы отказали: площадка не должна вернуть это в учёт
+    if (req?.status === 'pending') {
+      store.run("UPDATE return_requests SET status = 'approved', decided_at = :t, comment = 'Обработан площадкой' WHERE id = :id",
+        { t: new Date().toISOString().slice(0, 10), id: req.id });
+    }
+    return store.upsertReturn(args);
   }
   if (ev.kind === 'review') {
     const l = store.resolveListing(ev.marketplace, ev.listingId);

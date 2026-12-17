@@ -1,7 +1,8 @@
 ﻿// Отрисовка вкладок: функции возвращают HTML-строки. Состояние и события живут в app.js.
 import { totals } from './db.js';
-import { compareTotals, reorderPlan, REORDER_LABEL, paybackByLot, paybackByProduct, cashCurve } from './analytics.js';
-import { bucketFor, PRESETS, COMPARE } from './periods.js';
+import { compareTotals, reorderPlan, REORDER_LABEL, paybackByLot, paybackByProduct, cashCurve, forecast30 } from './analytics.js';
+import { maskToken } from './live.js';
+import { bucketFor, addDays, PRESETS, COMPARE } from './periods.js';
 import { columnChart, lineChart } from './charts.js';
 import { decide, templateFor, DEFAULT_AUTO_REPLY } from './reviews.js';
 import { esc, money, num, pct, day, signCls, monthLabel, shortDay, signedPct } from './format.js';
@@ -94,6 +95,7 @@ export function overview(ctx) {
       ${chart}
       <p class="muted" style="margin:6px 0 0">${bucket === 'month' ? 'По месяцам' : bucket === 'week' ? 'По неделям' : 'По дням'}. ${B ? 'Периоды сравниваются по порядку отрезков.' : 'Включите «Сравнение» вверху, чтобы наложить другой период.'}</p>
     </section>
+    ${forecastCard(store, state)}
     <div class="grid two">
       <section class="card"><h2>Какие товары приносят прибыль</h2>${profitBars(best, cmp)}</section>
       <section class="card"><h2>Где самые высокие расходы</h2>${expenseBars(rows)}</section>
@@ -101,6 +103,25 @@ export function overview(ctx) {
     ${cmp ? `<section class="card" style="margin-bottom:14px"><h2>Что изменилось по товарам</h2>${compareTable(cmp, A, B)}</section>` : ''}
     <section class="card"><h2>Товары по площадкам</h2>${breakdownTable(rows, t)}
       <p class="muted">Нажмите на сумму — откроется список операций, из которых она сложилась.</p></section>`;
+}
+
+const STATUS_CLS = { out: 'bad', now: 'bad', soon: 'warn', ok: 'good', no_sales: '' };
+function forecastCard(store, state) {
+  const f = forecast30(store, state.asOf);
+  const rows = f.items.map((i) => [esc(i.product), num(i.stock) + (i.incomingQty ? ` <small class="muted">+${num(i.incomingQty)} в пути</small>` : ''),
+    i.coverDays === null ? '—' : `${num(Math.floor(i.coverDays))} дн.`, i.orderBy ? day(i.orderBy) : '—',
+    money(i.revenue), money(i.profit), i.lostRevenue > 0 ? `<span class="neg">−${money(i.lostRevenue)}</span>` : '—', chip(REORDER_LABEL[i.status], STATUS_CLS[i.status])]);
+  return `<section class="card" style="margin-bottom:14px">
+    <div class="card-head"><h2>Остатки и прогноз на 30 дней <small class="muted">склад целиком, на ${day(state.asOf)}</small></h2>
+      <button class="ghost" data-goto="stock">Полный план закупок</button></div>
+    <div class="grid kpis">
+      <div class="kpi static"><div class="label">Прогноз выручки</div><div class="value">${money(f.revenue)}</div><div class="hint">при текущей скорости продаж</div></div>
+      <div class="kpi static"><div class="label">Прогноз прибыли</div><div class="value ${signCls(f.profit)}">${money(f.profit)}</div><div class="hint">по марже последних 30 дней</div></div>
+      <div class="kpi static"><div class="label">Недопродажи из-за остатков</div><div class="value ${f.lostRevenue > 0 ? 'neg' : ''}">${money(f.lostRevenue)}</div><div class="hint">${num(f.lostUnits)} шт. не хватит до конца срока</div></div>
+      <div class="kpi static"><div class="label">Заказать срочно</div><div class="value ${f.urgent ? 'neg' : ''}">${f.urgent} из ${f.items.length}</div><div class="hint">срок заказа уже наступил</div></div>
+    </div>
+    ${table(['Товар', 'Остаток', 'Хватит на', 'Заказать до', 'Прогноз выручки', 'Прогноз прибыли', 'Недопродажи', 'Статус'], rows)}
+    <p class="muted" style="margin:6px 0 0">Оценка по текущей скорости продаж без сезонности и акций. Остатки и закупки считаются по складу целиком, независимо от выбранного кабинета.</p></section>`;
 }
 
 function compareTable(cmp, A, B) {
@@ -172,9 +193,52 @@ export function breakdown(ctx) {
     <section class="card" style="margin-top:14px"><h2>SQL отчёта</h2><p class="muted">Файл <code>docs/sql/report.sql</code>; параметры <code>:from</code>, <code>:to</code>.</p><pre class="sql">${esc(store.sql.report)}</pre></section>`;
 }
 
+// ───────────── Товары ─────────────
+export function products(ctx) {
+  const { store, state } = ctx;
+  const mapBy = (rows) => { const m = new Map(); for (const r of rows) m.set(`${r.product_id}:${r.marketplace_id}`, r); return m; };
+  const r90 = mapBy(store.reportAll(addDays(state.asOf, -89), state.asOf));
+  const r30 = mapBy(store.reportAll(addDays(state.asOf, -29), state.asOf));
+  const lastCost = new Map();
+  for (const l of store.lots()) lastCost.set(l.product_id, l.unit_cost);
+  const stockBy = new Map();
+  for (const l of store.stock(state.asOf)) stockBy.set(l.product_id, (stockBy.get(l.product_id) ?? 0) + l.remaining);
+  const infos = store.listingsInfo().filter((l) => !store.mpScope || l.marketplace_id === store.mpScope);
+  const rows = infos.map((l) => {
+    const a = r90.get(`${l.product_id}:${l.marketplace_id}`), b = r30.get(`${l.product_id}:${l.marketplace_id}`);
+    const fact = a && a.revenue ? a.commission / a.revenue : null;
+    const tariff = l.commission_pct ?? null;
+    const gap = fact !== null && tariff !== null ? (fact - tariff) * 100 : null;
+    return [`<b>${esc(l.product)}</b><br><small class="muted">${esc(l.sku)}</small>`, esc(l.marketplace), esc(l.external_id),
+      l.price ? money(l.price) : '—', tariff !== null ? pct(tariff) : '—', fact !== null ? pct(fact) : '—',
+      gap === null ? '—' : `<span class="${Math.abs(gap) > 1 ? 'neg' : 'pos'}">${gap > 0 ? '+' : ''}${gap.toFixed(1).replace('.', ',')} п.п.</span>`,
+      b ? num(b.units) : '0', b ? `<span class="${signCls(b.profit)}">${money(b.profit)}</span>` : '—', pct(b && b.revenue ? b.profit / b.revenue : null),
+      money(lastCost.get(l.product_id) ?? 0), num(stockBy.get(l.product_id) ?? 0)];
+  });
+  const live = state.live;
+  const tariffBy = new Map((live?.tariffs ?? []).map((x) => [x.subjectName, x]));
+  const known = new Set(infos.concat(store.listingsInfo()).filter((l) => l.code === 'wb').map((l) => String(l.external_id)));
+  const cards = (live?.cards ?? []).slice(0, 100).map((c) => {
+    const tr = tariffBy.get(c.subjectName);
+    return [esc(c.nmId), esc(c.vendorCode), esc(c.title ?? ''), esc(c.subjectName ?? ''),
+      tr ? `FBO ${num(tr.fbo, 1)}% · FBS ${num(tr.fbs, 1)}% · DBS ${num(tr.dbs, 1)}%` : '—',
+      known.has(String(c.nmId)) ? chip('в учёте', 'good') : `<button class="ghost" data-act="card-add" data-nm="${esc(c.nmId)}">Добавить в учёт</button>`];
+  });
+  return `
+    <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
+      <p class="muted" style="margin:4px 0 0">Список товаров из учёта с ценами и комиссиями площадок. «Комиссия по тарифу» приходит из API каталога, «факт» считается по реальным расходам за 90 дней: расхождение показывает, что площадка берёт не то, что заявлено.</p></div>
+      <div class="actions"><button data-act="sync-catalog">Подтянуть каталог и тарифы из API</button></div></div>
+    <section class="card">${table(['Товар', 'Площадка', 'ID на площадке', 'Цена', 'Комиссия по тарифу', 'Комиссия факт (90 дн.)', 'Расхождение', 'Продано за 30 дн.', 'Прибыль за 30 дн.', 'Маржа', 'Последняя закупка', 'Остаток (склад)'], rows)}
+      <p class="muted">${state.dataset === 'year' ? 'В демо тарифы и цены генерируются имитацией API, это не актуальные комиссии WB и Ozon. ' : ''}Подключите боевой кабинет на вкладке «API», чтобы подтянуть настоящие карточки и тарифы WB.</p></section>
+    ${live?.cards ? `<section class="card" style="margin-top:14px"><h2>Карточки из кабинета WB: ${esc(live.name)} <small class="muted">${num(live.cards.length)} шт., комиссии по предмету из тарифов WB</small></h2>
+      ${table(['nmID', 'Артикул', 'Название', 'Предмет', 'Комиссия по тарифу', ''], cards)}
+      ${live.cards.length > 100 ? '<p class="muted">Показаны первые 100.</p>' : ''}</section>` : ''}`;
+}
+
 // ───────────── Остатки и дозаказ ─────────────
 export function stock(ctx) {
   const { store, state } = ctx;
+  const scopeNote = store.mpScope ? '<div class="banner info">Остатки, дозаказ и окупаемость считаются по складу целиком: выбранный вверху кабинет на них не влияет.</div>' : '';
   const plan = reorderPlan(store, state.asOf);
   const st = stockSummary(store, state.to);
   const sh = store.shortages();
@@ -195,6 +259,7 @@ export function stock(ctx) {
       <td><input type="number" min="0" step="1" value="${p.safety_days}" data-param="safety_days" data-p="${p.product_id}" aria-label="Страховой запас"></td>
       <td><input type="number" min="1" step="1" value="${p.cover_days}" data-param="cover_days" data-p="${p.product_id}" aria-label="Горизонт заказа"></td></tr>`).join('');
   return `
+    ${scopeNote}
     ${sh.length ? `<div class="banner">⚠ Продажи без полного остатка: ${sh.map((s) => `${day(s.date)} ${esc(s.product)} (${esc(s.marketplace)}), не хватило ${s.missing} из ${s.qty} шт.`).join('; ')}.</div>` : ''}
     <section class="card" style="margin-bottom:14px"><h2>Когда и сколько заказывать <small class="muted">(на ${day(state.asOf)})</small></h2>
       <p class="muted">Скорость — чистые продажи (за вычетом возвратов) за 30 дней. Дата заказа = дата, когда товар закончится, минус срок поставки и страховой запас.
@@ -281,6 +346,7 @@ export function returns(ctx) {
   const chart = columnChart({ labels: monthly.map((m) => monthLabel(m.key)), a: monthly.map((m) => (m.sold ? (m.returned / m.sold) * 100 : 0)),
     fmt: (v) => `${v.toFixed(1)}%`, aName: 'Доля возвратов' });
   return `
+    ${returnQueue(store)}
     <p class="muted">Доля возвратов считается по когорте продаж: сколько из проданного в периоде покупатели вернули (в любую дату). Свежие продажи ещё «дозревают»: возвраты по ним приходят с задержкой до 3 недель, поэтому последние недели выглядят лучше, чем есть.
     Данные тянутся из API площадок (на вкладке «API» — какие методы).</p>
     <div class="grid kpis">
@@ -297,6 +363,23 @@ export function returns(ctx) {
     <section class="card" style="margin-top:14px"><h2>По товарам и площадкам</h2>${table(['Товар', 'Площадка', 'Продано', 'Возвращено', 'Доля', 'Сумма возвратов', 'Потерянные расходы'],
       rows.map((r) => [esc(r.product), esc(r.marketplace), num(r.sold), num(r.returned), `<b class="${rateCls(rate(r))}">${pct(rate(r))}</b>`, money(r.refunded), money(r.sunk_expenses)]))}
       <p class="muted">Красным выделена доля от 10%, жёлтым — от 7%. Высокая доля возвратов — повод проверить качество, описание и фото карточки.</p></section>`;
+}
+
+function returnQueue(store) {
+  const all = store.listReturnRequests();
+  const pending = all.filter((r) => r.status === 'pending');
+  const done = all.filter((r) => r.status !== 'pending').slice(0, 8);
+  const row = (r) => `<tr>
+    <td>${day(r.date)}</td><td class="l">${esc(r.product)}</td><td class="l">${esc(r.marketplace)}</td>
+    <td>${num(r.qty)} шт. · ${money(r.amount)}</td><td class="l">${esc(r.reason ?? '—')}</td>
+    <td class="l"><small class="muted">продажа ${esc(r.sale_ref)}, возвращено ранее ${num(r.already_returned)} из ${num(r.sale_qty)}</small></td>
+    <td class="l"><input id="rc-${r.id}" placeholder="Комментарий (необязательно)" aria-label="Комментарий к решению"></td>
+    <td class="l"><button data-act="return-approve" data-id="${r.id}">Одобрить</button> <button class="danger" data-act="return-reject" data-id="${r.id}">Отказать</button></td></tr>`;
+  return `<section class="card" style="margin-bottom:14px"><div class="card-head"><h2>Заявки на возврат: ждут решения <span class="chip ${pending.length ? 'warn' : 'good'}">${pending.length}</span></h2>
+      ${pending.length > 1 ? '<button class="ghost" data-act="return-approve-all">Одобрить все</button>' : ''}</div>
+    <p class="muted">Свежие возвраты приходят из API площадок как заявки и в учёт не попадают, пока вы их не одобрите: одобренная заявка уменьшает выручку и возвращает товар на склад (в ту же партию FIFO), отказ ничего не меняет. На боевом сервере решение отправляется в API площадки. Заявки старше 10 дней площадка закрывает сама.</p>
+    ${pending.length ? `<div class="table-wrap"><table><thead><tr><th>Дата</th><th class="l">Товар</th><th class="l">Площадка</th><th>Что вернуть</th><th class="l">Причина</th><th class="l">Контекст</th><th class="l">Комментарий</th><th class="l">Решение</th></tr></thead><tbody>${pending.map(row).join('')}</tbody></table></div>` : '<p class="muted">Заявок, ожидающих решения, нет.</p>'}
+    ${done.length ? `<h3 style="margin-top:14px">Последние решения</h3>${table(['Дата', 'Товар', 'Площадка', 'Шт.', 'Решение', 'Комментарий'], done.map((r) => [day(r.date), esc(r.product), esc(r.marketplace), r.qty, chip(r.status === 'approved' ? 'одобрено' : 'отказано', r.status === 'approved' ? 'good' : 'bad'), esc(r.comment ?? '')]))}` : ''}</section>`;
 }
 
 // ───────────── Отзывы ─────────────
@@ -388,13 +471,11 @@ export function ops(ctx) {
     </div>`;
 }
 
-// ───────────── API и ключи ─────────────
+// ───────────── API и подключения ─────────────
 export function api(ctx) {
   const { store, state } = ctx;
   const cursor = store.getSetting('api_cursor', null);
   const r = state.syncResult;
-  const listings = store.all(`SELECT p.name AS product, m.name AS marketplace, l.external_id FROM listings l
-    JOIN products p ON p.id = l.product_id JOIN marketplaces m ON m.id = l.marketplace_id ORDER BY p.name, m.name`);
   const result = r ? `<div class="card" style="margin-bottom:14px"><h2>Результат: ${esc(r.scenario)}</h2>
       <p>Получено <b>${num(r.received)}</b> операций: новых <b>${num(r.inserted)}</b>, обновлено <b>${num(r.updated)}</b>, без изменений <b>${num(r.unchanged)}</b>,
       не сопоставлено с товаром <b>${num(r.unmapped)}</b>${r.errors.length ? `, ошибок <b class="neg">${r.errors.length}</b>` : ''}.
@@ -402,7 +483,7 @@ export function api(ctx) {
       ${r.before ? `<p>Прибыль за всё время: ${money(r.before.profit)} → <b>${money(r.after.profit)}</b>; выручка: ${money(r.before.revenue)} → <b>${money(r.after.revenue)}</b>.</p>` : ''}
       ${r.errors.length ? `<ul>${r.errors.slice(0, 10).map((e) => `<li class="neg">${esc(e)}</li>`).join('')}</ul>` : ''}</div>` : '';
   const syncBlock = state.dataset === 'year' ? `
-    <p class="muted">Данные подтягиваются «из API» окном дат: с курсора минус неделя (площадки правят данные задним числом) до выбранной даты. Повтор того же окна ничего не дублирует.
+    <p class="muted">Демо-данные подтягиваются «из API» окном дат: с курсора минус две недели (площадки правят данные задним числом) до выбранной даты. Повтор того же окна ничего не дублирует.
     Курсор сейчас: <b>${cursor ? day(cursor) : 'не задан'}</b>. Последняя дата в данных площадок: ${day(state.worldEnd)}.</p>
     <div class="actions"><label class="inline">Подтянуть по дату <input type="date" id="sync-to" value="${state.worldEnd}" max="${state.worldEnd}"></label>
       <button data-act="sync-api">Подтянуть из API</button>
@@ -411,19 +492,47 @@ export function api(ctx) {
     <div class="actions"><button data-sync="new">Загрузить новые заказы</button>
       <button data-sync="repeat" class="ghost">Повторить загрузку (те же данные)</button>
       <button data-sync="backdated" class="ghost">Правка задним числом + возврат</button></div>`;
-  const key = state.aiKey ? '••••' + state.aiKey.slice(-4) : '';
+
+  const demoConns = [{ id: 'demo-ozon', marketplace: 'Ozon', name: 'Ozon · демо-данные', demo: true }, { id: 'demo-wb', marketplace: 'WB', name: 'WB · демо-данные', demo: true }];
+  const connRow = (c) => c.demo
+    ? [esc(c.name), esc(c.marketplace), chip('демо', 'warn'), 'имитация API', chip('активно', 'good'), '<small class="muted">данные подтягиваются кнопкой ниже</small>']
+    : [esc(c.name), esc(c.marketplace), chip('боевой · чтение', 'good'), esc(maskToken(c.token)),
+       c.check ? chip(c.check.ok ? `ок · ${c.check.at}` : `ошибка ${c.check.status || ''} · ${c.check.at}`, c.check.ok ? 'good' : 'bad') : chip('не проверялось', ''),
+       `<div class="actions" style="margin:0"><button class="ghost" data-act="conn-run" data-what="ping" data-id="${c.id}">Проверить</button>
+         <button class="ghost" data-act="conn-run" data-what="catalog" data-id="${c.id}">Карточки и комиссии</button>
+         <button class="ghost" data-act="conn-run" data-what="feedbacks" data-id="${c.id}">Отзывы</button>
+         <button class="ghost" data-act="conn-run" data-what="claims" data-id="${c.id}">Заявки на возврат</button>
+         <button class="danger" data-act="conn-delete" data-id="${c.id}">Удалить</button></div>`];
+  const live = state.live;
+  const liveCard = live ? `<section class="card" style="margin-bottom:14px"><h2>Ответы боевого API: ${esc(live.name)}</h2>
+      <p class="muted">Только чтение. Если ответ не тот, что ожидается (другой статус или формат), он виден здесь целиком, по нему можно быстро поправить интеграцию.</p>
+      ${Object.entries(live.results).map(([k, v]) => `<details open><summary><b>${esc(k)}</b> · ${v.ok ? '<span class="pos">ок</span>' : `<span class="neg">ошибка ${v.status || esc(v.error)}</span>`} · ${esc(v.summary ?? '')}</summary>
+        <pre class="sql">${esc(v.raw ?? '')}</pre></details>`).join('')}</section>` : '';
+
   return `
-    <div class="banner info">🔐 <b>Про ключи API.</b> В этом демо данные площадок имитируются, настоящие ключи Ozon и Wildberries не нужны и не вводятся.
-    На боевом сервере все ключи (Ozon, Wildberries, модель ИИ) <b>вшиты в сам сервис</b>: лежат в переменных окружения / менеджере секретов, в браузер и в код не попадают,
-    а запросы к площадкам и к ИИ делает только сервер (браузеру они недоступны ещё и из-за CORS). Единственный ключ, который вводится здесь, — ключ Anthropic для ИИ-диалога:
-    он хранится только в вашем браузере и уходит только на api.anthropic.com.</div>
+    <div class="banner info">🔐 <b>Про ключи API.</b> На боевом сервере все ключи (Ozon, Wildberries, модель ИИ) <b>вшиты в сам сервис</b>: лежат в переменных окружения или менеджере секретов,
+    в браузер и в репозиторий не попадают, а запросы к площадкам и к ИИ делает сервер (автоматически по расписанию, с журналом и повторами).
+    Здесь, в демо, токен можно ввести самому для проверки: он сохраняется только в этом браузере (<code>localStorage</code>) и уходит только на домены Wildberries.
+    Используйте токен <b>только на чтение</b>; записывающих запросов (ответ на отзыв, решение по возврату) в демо нет намеренно.</div>
+    <section class="card" style="margin-bottom:14px"><h2>Подключённые кабинеты</h2>
+      ${table(['Кабинет', 'Площадка', 'Режим', 'Токен', 'Статус', 'Действия'], [...demoConns, ...state.conns].map(connRow))}
+      <h3 style="margin-top:14px">Добавить кабинет</h3>
+      <form class="f" id="f-conn">
+        <div class="row" style="grid-template-columns:1fr 1fr 2fr">
+          <label>Площадка<select name="marketplace"><option value="wb">Wildberries</option><option value="ozon" disabled>Ozon (боевой режим в разработке)</option></select></label>
+          <label>Название<input name="name" placeholder="Например, WB основной" required></label>
+          <label>Токен API (только чтение)<input type="password" name="token" autocomplete="off" required placeholder="вставьте токен из личного кабинета WB"></label></div>
+        <div class="err"></div><button>Добавить кабинет</button></form>
+      <p class="muted">Токен создаётся в личном кабинете WB (Профиль → Настройки → Доступ к API) с галочкой «Только чтение» и категориями: Контент, Тарифы/Общее, Отзывы и вопросы, Возвраты.</p></section>
+    ${liveCard}
+    <h2>Загрузка демо-данных</h2>
     ${syncBlock}
     ${result}
     <div class="grid two">
-      <section class="card"><h2>Ключ ИИ (только для демо)</h2>
-        <form class="f" id="f-key"><label>Ключ Anthropic API<input type="password" name="key" placeholder="${key || 'sk-ant-…'}" autocomplete="off"></label>
+      <section class="card"><h2>Ключ ИИ (необязательно)</h2>
+        <form class="f" id="f-key"><label>Ключ Anthropic API<input type="password" name="key" placeholder="${state.aiKey ? '••••' + state.aiKey.slice(-4) : 'sk-ant-…'}" autocomplete="off"></label>
         <div class="actions"><button>Сохранить в браузере</button><button type="button" class="ghost" data-act="key-clear">Удалить ключ</button></div>
-        <p class="muted">${state.aiKey ? `Ключ сохранён (${key}).` : 'Ключа нет: вкладка «ИИ-разбор» работает в режиме правил без модели.'}</p></form>
+        <p class="muted">${state.aiKey ? `Ключ сохранён (••••${esc(state.aiKey.slice(-4))}).` : 'Ключа нет: вкладка «ИИ-разбор» работает в режиме правил без модели.'}</p></form>
         <h3 style="margin-top:14px">Что настраивается на боевом сервере</h3>
         ${table(['Переменная окружения', 'Для чего'], [['OZON_CLIENT_ID, OZON_API_KEY', 'Seller API Ozon'], ['WB_TOKEN', 'API продавца Wildberries (статистика, отзывы, возвраты)'],
           ['ANTHROPIC_API_KEY', 'Модель для разборов и черновиков ответов'], ['DATABASE_URL', 'PostgreSQL'], ['SYNC_INTERVAL_MIN', 'Период опроса площадок']].map((x) => x.map(esc)))}</section>
@@ -432,15 +541,16 @@ export function api(ctx) {
         ${table(['Данные', 'Ozon Seller API', 'Wildberries API'], [
           ['Заказы и продажи', 'отправления: /v3/posting/fbs/list', 'отчёт реализации / статистика продаж'],
           ['Расходы (комиссия, логистика)', 'финансовые операции: /v3/finance/transaction/list', 'детализация отчёта реализации'],
-          ['Возвраты', 'возвраты: /v1/returns/list', 'возвраты (аналитика продавца)'],
-          ['Отзывы и ответы', 'отзывы: /v1/review/list, ответ: /v1/review/comment/create', 'отзывы: feedbacks-api, ответ на отзыв'],
-          ['Остатки', '/v4/product/info/stocks', 'остатки на складах'],
+          ['Тарифы комиссий', 'категории и комиссии в карточке товара', '/api/v1/tariffs/commission'],
+          ['Заявки на возврат и решения', 'возвраты rFBS: список, одобрить / отклонить', 'заявки покупателей: список и решение'],
+          ['Отзывы и ответы', 'отзывы: /v1/review/list, ответ: /v1/review/comment/create', 'feedbacks-api: список и ответ'],
+          ['Карточки и остатки', '/v3/product/list, /v4/product/info/stocks', '/content/v2/get/cards/list, остатки'],
         ].map((x) => x.map(esc)))}</section>
     </div>
     <div class="grid two" style="margin-top:14px">
       <section class="card"><h2>Журнал загрузок</h2>${table(['Время', 'Сценарий', 'Получено', 'Новых', 'Обновл.', 'Без изм.', 'Не сопост.'],
         store.syncLog().map((l) => [esc(l.at), esc(l.scenario), num(l.received), num(l.inserted), num(l.updated), num(l.unchanged), num(l.unmapped)]))}</section>
-      <section class="card"><h2>Идентификаторы товаров на площадках</h2>${table(['Товар', 'Площадка', 'ID на площадке'], listings.map((l) => [esc(l.product), esc(l.marketplace), esc(l.external_id)]))}</section>
+      <section class="card"><h2>Идентификаторы товаров на площадках</h2>${table(['Товар', 'Площадка', 'ID на площадке'], store.listingsInfo().map((l) => [esc(l.product), esc(l.marketplace), esc(l.external_id)]))}</section>
     </div>
     <div class="actions" style="margin-top:14px"><button id="dl-db" class="ghost">Скачать SQLite</button><button id="reset-db" class="danger">Сбросить набор к исходному</button></div>`;
 }

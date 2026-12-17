@@ -89,6 +89,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .45); }
 
 /* ───── новые элементы ───── */
 .period select, .period input { max-width: 190px; }
+.cab { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--muted); }
+.cab select { font-weight: 600; color: var(--ink); }
+.top-in { flex-wrap: wrap; }
+.period { flex-basis: 100%; }
 .period .dates input { width: 140px; }
 .cmp-custom { display: flex; gap: 6px; align-items: center; }
 .cmp-note { font-size: 12px; }

@@ -13,6 +13,12 @@
         <strong>Управленческая аналитика</strong>
         <span class="muted">Ozon · Wildberries · учёт по FIFO</span>
       </div>
+      <label class="cab">Кабинет
+        <select id="cabinet" aria-label="Активный кабинет">
+          <option value="">Все кабинеты</option>
+          <option value="ozon">Ozon</option>
+          <option value="wb">Wildberries</option>
+        </select></label>
       <form class="period" id="period" autocomplete="off">
         <label>Данные
           <select id="dataset">
@@ -31,7 +37,8 @@
     </div>
     <nav class="tabs" id="tabs" aria-label="Разделы">
       <button data-tab="overview" class="on">Обзор</button>
-      <button data-tab="breakdown">Товары и площадки</button>
+      <button data-tab="products">Товары</button>
+      <button data-tab="breakdown">Разрезы</button>
       <button data-tab="stock">Остатки и дозаказ</button>
       <button data-tab="payback">Окупаемость</button>
       <button data-tab="returns">Возвраты</button>

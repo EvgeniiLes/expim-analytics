@@ -1,0 +1,78 @@
+// Боевой режим Wildberries: ТОЛЬКО ЧТЕНИЕ. Запросы идут из браузера напрямую на домены WB
+// (WB и Ozon разрешают такие запросы по CORS, это проверено). Токен вводит сам пользователь,
+// хранится он только в localStorage этого браузера. Записывающих методов (ответ на отзыв,
+// решение по заявке на возврат) здесь нет намеренно: на боевом сервере их вызывает сервис.
+//
+// Пути и формы ответов сверены по документации по памяти: если WB ответит иначе, страница покажет
+// статус и сырой ответ, чтобы можно было быстро поправить.
+
+const HOSTS = {
+  common: 'https://common-api.wildberries.ru',
+  content: 'https://content-api.wildberries.ru',
+  feedbacks: 'https://feedbacks-api.wildberries.ru',
+  returns: 'https://returns-api.wildberries.ru',
+};
+
+async function call(token, host, path, { method = 'GET', query = null, body = null, fetchImpl = fetch } = {}) {
+  const url = new URL(HOSTS[host] + path);
+  for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
+  try {
+    const res = await fetchImpl(url, {
+      method,
+      headers: { Authorization: token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data = text;
+    try { data = JSON.parse(text); } catch { /* ответ не JSON */ }
+    return { ok: res.ok, status: res.status, data, url: url.pathname };
+  } catch (e) {
+    return { ok: false, status: 0, error: e.message, url: url.pathname };
+  }
+}
+
+export const maskToken = (t) => (t ? `${t.slice(0, 4)}…${t.slice(-4)}` : '');
+
+export const wbPing = (token, o) => call(token, 'common', '/ping', o);
+
+// Комиссии по предметам (категориям): у WB это отдельные ставки для FBO / FBS / DBS.
+export async function wbTariffs(token, o) {
+  const r = await call(token, 'common', '/api/v1/tariffs/commission', { ...o, query: { locale: 'ru' } });
+  const list = r.ok ? (r.data?.report ?? []) : [];
+  return { ...r, items: list.map((x) => ({ subjectName: x.subjectName, parent: x.parentName, fbo: x.paidStorageKgvp, fbs: x.kgvpMarketplace, dbs: x.kgvpSupplier })) };
+}
+
+// Карточки товаров постранично (курсор), не больше maxCards штук.
+export async function wbCards(token, { maxCards = 500, fetchImpl } = {}) {
+  const cards = [];
+  let cursor = { limit: 100 };
+  let last = null;
+  for (let page = 0; page < 20 && cards.length < maxCards; page++) {
+    last = await call(token, 'content', '/content/v2/get/cards/list', { method: 'POST', query: { locale: 'ru' }, fetchImpl,
+      body: { settings: { cursor, filter: { withPhoto: -1 } } } });
+    if (!last.ok) return { ...last, items: cards };
+    const batch = last.data?.cards ?? [];
+    for (const c of batch) {
+      cards.push({ nmId: c.nmID, vendorCode: c.vendorCode, title: c.title, subjectName: c.subjectName, brand: c.brand,
+        barcodes: (c.sizes ?? []).flatMap((s) => s.skus ?? []) });
+    }
+    const cur = last.data?.cursor;
+    if (!cur || batch.length < cursor.limit) break;
+    cursor = { limit: 100, updatedAt: cur.updatedAt, nmID: cur.nmID };
+  }
+  return { ...last, items: cards };
+}
+
+export async function wbFeedbacks(token, { answered = false, take = 100, fetchImpl } = {}) {
+  const r = await call(token, 'feedbacks', '/api/v1/feedbacks', { fetchImpl, query: { isAnswered: answered, take, skip: 0 } });
+  const list = r.ok ? (r.data?.data?.feedbacks ?? []) : [];
+  return { ...r, items: list.map((f) => ({ id: f.id, nmId: f.productDetails?.nmId, product: f.productDetails?.productName, rating: f.productValuation,
+    text: [f.text, f.pros && `Плюсы: ${f.pros}`, f.cons && `Минусы: ${f.cons}`].filter(Boolean).join(' '), date: (f.createdDate ?? '').slice(0, 10), answered: !!f.answer })) };
+}
+
+// Заявки покупателей на возврат (только чтение).
+export async function wbClaims(token, { fetchImpl } = {}) {
+  const r = await call(token, 'returns', '/api/v1/claims', { fetchImpl, query: { is_archive: false } });
+  const list = r.ok ? (r.data?.claims ?? []) : [];
+  return { ...r, items: list };
+}

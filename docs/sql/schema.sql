@@ -23,6 +23,9 @@ CREATE TABLE listings (               -- как наш товар называе
   product_id     INTEGER NOT NULL REFERENCES products(id),
   marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id),
   external_id    TEXT NOT NULL,       -- Ozon offer_id / WB nmId или баркод
+  commission_pct REAL,                -- комиссия по тарифу площадки (из API каталога)
+  price          REAL,                -- текущая цена на площадке (из API каталога)
+  synced_at      TEXT,
   UNIQUE (marketplace_id, external_id)
 );
 
@@ -62,6 +65,21 @@ CREATE TABLE returns (                -- возврат покупателем (
   reason      TEXT,                   -- причина возврата из API площадки
   source      TEXT    NOT NULL,
   external_id TEXT    NOT NULL,
+  UNIQUE (source, external_id)
+);
+
+CREATE TABLE return_requests (       -- заявки покупателей на возврат, ожидающие решения продавца
+  id             INTEGER PRIMARY KEY,
+  marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id),
+  sale_id        INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  date           TEXT    NOT NULL,
+  qty            INTEGER NOT NULL CHECK (qty > 0),
+  reason         TEXT,
+  status         TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  decided_at     TEXT,
+  comment        TEXT,
+  source         TEXT    NOT NULL,
+  external_id    TEXT    NOT NULL,
   UNIQUE (source, external_id)
 );
 

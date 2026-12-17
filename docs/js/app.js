@@ -2,7 +2,8 @@ import { Store, totals } from './db.js';
 import { seed, seedYear } from './seed.js';
 import { ingest } from './ingest.js';
 import { fetchOzon, fetchWb, normalizeOzon, normalizeWb, SCENARIOS } from './adapters.js';
-import { syncFromApi } from './sync.js';
+import { syncFromApi, syncCatalog } from './sync.js';
+import * as live from './live.js';
 import { WORLD_END } from './datagen.js';
 import { PRESETS, COMPARE, preset, comparePeriod } from './periods.js';
 import { autoReview } from './analytics.js';
@@ -13,7 +14,9 @@ import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
 const KEY_DATASET = 'expim-dataset';
-const dbKey = (ds) => `expim-analytics-db-v2-${ds}`;
+const KEY_CAB = 'expim-cabinet';
+const KEY_CONNS = 'expim-connections';
+const dbKey = (ds) => `expim-analytics-db-v3-${ds}`;
 const $ = (s) => document.querySelector(s);
 
 let store;
@@ -26,6 +29,9 @@ const state = {
   chartMetric: 'profit', paybackProduct: null, reviewFilter: 'attention',
   lastScenario: null, syncResult: null, lastWindow: null,
   aiKey: localStorage.getItem(KEY_AI) || '',
+  cabinet: ['ozon', 'wb'].includes(localStorage.getItem(KEY_CAB)) ? localStorage.getItem(KEY_CAB) : '',
+  conns: (() => { try { return JSON.parse(localStorage.getItem(KEY_CONNS) || '[]'); } catch { return []; } })(),
+  live: null,
 };
 const chat = { history: [], log: [], busy: false };
 
@@ -57,6 +63,7 @@ async function loadDataset() {
   state.paybackProduct = null;
   chat.history = []; chat.log = [];
   state.preset = 'all'; state.cmpMode = 'off';
+  applyCabinet();
   refreshBounds();
   applyPreset();
   fillControls();
@@ -86,6 +93,7 @@ function applyPreset() {
 // ───────────── панель периода ─────────────
 function fillControls() {
   $('#dataset').value = state.dataset;
+  $('#cabinet').value = state.cabinet;
   $('#preset').innerHTML = [...Object.entries(PRESETS), ['custom', 'Свой период']].map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   $('#cmp-mode').innerHTML = Object.entries(COMPARE).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   $('#preset').value = state.preset;
@@ -130,6 +138,11 @@ function bind() {
   $('#dataset').addEventListener('change', async () => {
     state.dataset = $('#dataset').value; localStorage.setItem(KEY_DATASET, state.dataset);
     await loadDataset();
+  });
+
+  $('#cabinet').addEventListener('change', () => {
+    state.cabinet = $('#cabinet').value; localStorage.setItem(KEY_CAB, state.cabinet);
+    applyCabinet(); render();
   });
 
   const app = $('#app');
@@ -202,6 +215,24 @@ async function act(btn) {
       btn.disabled = false; btn.textContent = 'Черновик от ИИ';
       break;
     }
+    case 'sync-catalog': {
+      const n = syncCatalog(store); persist(); render();
+      toast(`Каталог и тарифы обновлены из API (демо): ${n} позиций`); break;
+    }
+    case 'return-approve': case 'return-reject': decideReturn(+v.id, v.act === 'return-approve' ? 'approved' : 'rejected'); break;
+    case 'return-approve-all': {
+      const list = store.listReturnRequests({ status: 'pending' });
+      if (!confirm(`Одобрить все заявки (${list.length})? Возвраты попадут в учёт.`)) break;
+      let failed = 0;
+      for (const r of list) { try { store.decideReturnRequest(r.id, 'approved', ''); } catch { failed++; } }
+      afterDataChange(); toast(failed ? `Одобрено ${list.length - failed}, не удалось ${failed}` : `Одобрено заявок: ${list.length}`); break;
+    }
+    case 'conn-run': await connRun(v.id, v.what); break;
+    case 'conn-delete':
+      if (!confirm('Удалить кабинет и сохранённый токен из этого браузера?')) break;
+      state.conns = state.conns.filter((c) => c.id !== v.id); if (state.live?.connId === v.id) state.live = null;
+      saveConns(); render(); break;
+    case 'card-add': addCard(v.nm); break;
     case 'ai-prompt': sendChat(V.AI_PROMPTS[+v.i]); break;
     case 'auto-review': {
       const lines = autoReview(store, { from: state.from, to: state.to, cmp: state.cmpPeriod, asOf: state.asOf });
@@ -242,6 +273,13 @@ function onAppSubmit(e) {
   if (f.id === 'f-chat') {
     const q = v.q?.trim();
     if (q) { f.reset(); sendChat(q); }
+    return;
+  }
+  if (f.id === 'f-conn') {
+    const name = v.name?.trim(), token = v.token?.trim();
+    if (!name || !token) return;
+    state.conns.push({ id: `c${Date.now()}`, marketplace: 'WB', name, token, addedAt: new Date().toISOString().slice(0, 10), check: null });
+    saveConns(); render(); toast('Кабинет добавлен. Нажмите «Проверить».');
     return;
   }
   const err = f.querySelector('.err');
@@ -309,7 +347,7 @@ function toast(msg) {
 // ───────────── отрисовка ─────────────
 function render() {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
-  const views = { overview: V.overview, breakdown: V.breakdown, stock: V.stock, payback: V.payback, returns: V.returns, reviews: V.reviews, ai: V.ai, ops: V.ops, api: V.api };
+  const views = { overview: V.overview, products: V.products, breakdown: V.breakdown, stock: V.stock, payback: V.payback, returns: V.returns, reviews: V.reviews, ai: V.ai, ops: V.ops, api: V.api };
   try {
     $('#app').innerHTML = views[state.tab](ctx());
   } catch (e) {
@@ -317,6 +355,62 @@ function render() {
     $('#app').innerHTML = `<p class="pad neg">Ошибка отрисовки: ${esc(e.message)}</p>`;
   }
   if (state.tab === 'ai') renderChat();
+}
+
+// ───────────── кабинет, возвраты, боевые подключения ─────────────
+function applyCabinet() {
+  const m = store.marketplaces().find((x) => x.code === state.cabinet);
+  store.mpScope = m ? m.id : null;
+}
+
+function decideReturn(id, decision) {
+  const comment = $(`#rc-${id}`)?.value?.trim() ?? '';
+  try { store.decideReturnRequest(id, decision, comment); }
+  catch (e) { toast(e.message); return; }
+  afterDataChange();
+  toast(decision === 'approved' ? 'Возврат одобрен и учтён (выручка и остатки пересчитаны)' : 'В возврате отказано, учёт не менялся');
+}
+
+function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conns)); }
+
+async function connRun(id, what) {
+  const c = state.conns.find((x) => x.id === id);
+  if (!c) return;
+  if (!state.live || state.live.connId !== id) state.live = { connId: id, name: c.name, results: {}, tariffs: null, cards: null };
+  const L = state.live;
+  const stamp = () => new Date().toLocaleString('ru-RU');
+  const raw = (x) => JSON.stringify(x, null, 1).slice(0, 1800);
+  toast('Запрос к WB…');
+  if (what === 'ping') {
+    const r = await live.wbPing(c.token);
+    c.check = { ok: r.ok, status: r.status, at: stamp() };
+    L.results.ping = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? 'WB отвечает, токен принят' : r.status === 401 ? 'токен не принят (401)' : r.status === 0 ? 'нет ответа от WB (сеть/блокировка)' : `ответ ${r.status}`, raw: raw(r.data ?? r.error) };
+  } else if (what === 'catalog') {
+    const [t, k] = await Promise.all([live.wbTariffs(c.token), live.wbCards(c.token)]);
+    L.tariffs = t.ok ? t.items : null; L.cards = k.ok ? k.items : null;
+    L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}` : `ответ ${t.status}`, raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
+    L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}` : `ответ ${k.status}`, raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
+    c.check = { ok: t.ok || k.ok, status: k.status || t.status, at: stamp() };
+    if (k.ok) { state.tab = 'products'; toast(`Загружено карточек: ${k.items.length}. Открыта вкладка «Товары».`); saveConns(); render(); return; }
+  } else if (what === 'feedbacks') {
+    const r = await live.wbFeedbacks(c.token);
+    L.results.feedbacks = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `отзывов без ответа: ${r.items.length}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 3) : r.data ?? r.error) };
+  } else if (what === 'claims') {
+    const r = await live.wbClaims(c.token);
+    L.results.claims = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? `заявок на возврат: ${r.items.length}` : `ответ ${r.status}`, raw: raw(r.ok ? r.items.slice(0, 2) : r.data ?? r.error) };
+  }
+  saveConns(); render(); toast('Готово');
+}
+
+function addCard(nm) {
+  const card = state.live?.cards?.find((x) => String(x.nmId) === String(nm));
+  if (!card) return;
+  const wb = store.ensureMarketplace('wb', 'WB');
+  const id = store.ensureProduct(card.vendorCode || `WB-${card.nmId}`, card.title || card.vendorCode || `WB ${card.nmId}`);
+  store.linkListing(id, wb, String(card.nmId));
+  const tr = (state.live.tariffs ?? []).find((x) => x.subjectName === card.subjectName);
+  if (tr?.fbs !== undefined) store.setListingInfo(wb, String(card.nmId), { commissionPct: tr.fbs / 100, price: null });
+  persist(); render(); toast('Товар добавлен в учёт: продажи по нему будут сопоставляться при загрузке');
 }
 
 // ───────────── ИИ-диалог ─────────────
@@ -345,7 +439,7 @@ async function sendChat(text) {
   chat.busy = true; chat.pending = [];
   renderChat();
   try {
-    const system = ai.systemPrompt({ schemaSql: sqlTexts.schema, asOf: state.asOf, period: [state.from, state.to], compare: state.cmpPeriod, dataset: state.dataset });
+    const system = ai.systemPrompt({ schemaSql: sqlTexts.schema, asOf: state.asOf, period: [state.from, state.to], compare: state.cmpPeriod, dataset: state.dataset, cabinet: state.cabinet });
     const out = await ai.chat({ key: state.aiKey, store, asOf: state.asOf, system, history: chat.history, userText: text,
       onStep: (c) => { chat.pending.push(c); renderChat(); } });
     chat.history = out.messages;
