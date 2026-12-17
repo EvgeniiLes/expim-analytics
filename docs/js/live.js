@@ -29,9 +29,16 @@ async function throttle(host) {
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
 }
 
+// Журнал всех обращений к площадкам: время, адрес, статус, длительность, текст ошибки. Токен в журнал не попадает.
+const hooks = [];
+export const onRequest = (fn) => hooks.push(fn);
+const note = (e) => { for (const f of hooks) { try { f(e); } catch { /* журнал не должен ломать запрос */ } } };
+
 async function call(token, host, path, { method = 'GET', query = null, body = null, headers = null, fetchImpl = fetch } = {}) {
   const url = new URL(HOSTS[host] + path);
   for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
+  const t0 = Date.now();
+  const where = { host: url.host, path: url.pathname + (url.search || '') };
   try {
     if (fetchImpl === fetch) await throttle(host);
     const res = await fetchImpl(url, {
@@ -44,8 +51,11 @@ async function call(token, host, path, { method = 'GET', query = null, body = nu
     const text = await res.text();
     let data = text;
     try { data = JSON.parse(text); } catch { /* ответ не JSON */ }
+    const info = res.ok ? '' : String(typeof data === 'object' && data ? (data.detail ?? data.title ?? data.message ?? JSON.stringify(data)) : data).slice(0, 180);
+    note({ t: Date.now(), method, ...where, status: res.status, ms: Date.now() - t0, retry: res.headers.get('X-Ratelimit-Retry') ?? res.headers.get('Retry-After') ?? '', bytes: text.length, info });
     return { ok: res.ok, status: res.status, data, url: url.pathname };
   } catch (e) {
+    note({ t: Date.now(), method, ...where, status: 0, ms: Date.now() - t0, retry: '', bytes: 0, info: e.message });
     return { ok: false, status: 0, error: e.message, url: url.pathname };
   }
 }

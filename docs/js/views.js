@@ -578,6 +578,18 @@ export function ops(ctx) {
 }
 
 // ───────────── API и подключения ─────────────
+// Журнал запросов к WB и Ozon: что отправлено, что ответили, сколько ждали.
+function reqLogCard(state) {
+  const log = (state.reqLog ?? []).slice(-60).reverse();
+  const cls = (s) => (s >= 200 && s < 300 ? 'good' : s === 429 ? 'warn' : 'bad');
+  const rows = log.map((e) => [new Date(e.t).toLocaleTimeString('ru-RU'), esc(e.method), `<small>${esc(e.host)}</small><br>${esc(e.path.length > 90 ? e.path.slice(0, 90) + '…' : e.path)}`,
+    chip(e.status ? String(e.status) : 'нет ответа', cls(e.status)), `${num(e.ms)} мс`, e.retry ? `${esc(e.retry)} с` : '', esc(e.info ?? '')]);
+  return `<section class="card" style="margin-bottom:14px"><div class="card-head"><div><h2 style="margin:0">Журнал запросов к API</h2>
+    <p class="muted" style="margin:4px 0 0">Каждое обращение к WB и Ozon из этой страницы: время, адрес, статус, длительность, сколько просит подождать площадка и текст её ошибки. Токены в журнал не попадают. Хранятся последние 100.</p></div>
+    <div class="actions"><button class="ghost" data-act="log-refresh">Обновить</button><button class="ghost" data-act="log-copy">Копировать</button><button class="danger" data-act="log-clear">Очистить</button></div></div>
+    ${rows.length ? table(['Время', 'Метод', 'Адрес', 'Статус', 'Ответ за', 'Ждать', 'Сообщение площадки'], rows) : '<p class="muted">Запросов пока не было.</p>'}</section>`;
+}
+
 export function api(ctx) {
   const { store, state } = ctx;
   const cursor = store.getSetting('api_cursor', null);
@@ -642,7 +654,7 @@ export function api(ctx) {
       <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений WB в кабинет загружаются карточки, тарифы, отзывы, продажи и возвраты; закупки для себестоимости добавляются вручную на вкладке «Операции» (или приходят из учётной системы).</p>
       ${store.cabinets().map(cabCard).join('')}
       <form class="f" id="f-cabinet" style="margin-top:14px"><div class="row" style="grid-template-columns:2fr 1fr"><label>Новый кабинет<input name="name" required placeholder="Например, ИП Иванов"></label><button>Создать кабинет</button></div></form></section>
-    ${liveCard}`}
+    ${liveCard}${reqLogCard(state)}`}
     ${state.dataset !== 'live' ? `<h2>Загрузка демо-данных</h2>
     ${syncBlock}
     ${result}` : ''}

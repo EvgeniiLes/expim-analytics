@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.7';
+const BUILD = '2026-12-18.8';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -77,6 +77,7 @@ async function loadDataset() {
   state.paybackProduct = null;
   chat.history = []; chat.log = [];
   state.preset = 'all'; state.cmpMode = 'off';
+  initReqLog();
   migrateConns();
   applyCabinet();
   refreshBounds();
@@ -291,6 +292,9 @@ async function act(btn) {
       toast(out.every((x) => x.ok) ? 'Всё загружено, итог под кнопками' : 'Загрузка завершена, часть данных не пришла: причина под кнопками');
       break;
     }
+    case 'log-refresh': render(); break;
+    case 'log-clear': state.reqLog.length = 0; try { localStorage.removeItem('expim-req-log'); } catch { /* пусто */ } render(); break;
+    case 'log-copy': try { await navigator.clipboard.writeText(state.reqLog.slice(-60).map(logLine).join('\n')); toast('Журнал скопирован'); } catch { toast('Не удалось скопировать: выделите текст в таблице'); } break;
     case 'alloc-del': store.saveAllocations(store.allocations().filter((a) => a.id !== v.id)); afterDataChange(); toast('Распределение удалено'); break;
     case 'cost-template': {
       const rows = store.costRows().map((r) => { const s = store.getSetting(`cost:${r.product_id}`, null) ?? {}; return `${r.sku};${s.purchase ?? r.start_cost ?? ''};${s.logistics ?? ''};${s.other ?? ''}`; });
@@ -825,6 +829,16 @@ const WB_STEPS = [
 ];
 const OZON_STEPS = [{ name: 'products', every: 15 * 60e3, run: 'catalog' }];
 const timers = new Map();
+// Журнал запросов к площадкам (последние 100 хранятся в браузере, токенов в нём нет).
+function initReqLog() {
+  try { state.reqLog = JSON.parse(localStorage.getItem('expim-req-log') || '[]'); } catch { state.reqLog = []; }
+  live.onRequest((e) => {
+    state.reqLog.push(e);
+    if (state.reqLog.length > 150) state.reqLog.splice(0, state.reqLog.length - 150);
+    try { localStorage.setItem('expim-req-log', JSON.stringify(state.reqLog.slice(-100))); } catch { /* нет места: журнал остаётся в памяти */ }
+  });
+}
+const logLine = (e) => `${new Date(e.t).toLocaleTimeString('ru-RU')} ${e.method} ${e.host}${e.path} → ${e.status || 'нет ответа'} ${e.ms} мс${e.retry ? ` · ждать ${e.retry} с` : ''}${e.info ? ` · ${e.info}` : ''}`;
 const TAB_ID = Math.random().toString(36).slice(2);
 const lockHeld = () => { try { const l = JSON.parse(localStorage.getItem('expim-sync-lock') || 'null'); return !!l && l.tab !== TAB_ID && l.until > Date.now(); } catch { return false; } };
 const lockTake = () => { try { localStorage.setItem('expim-sync-lock', JSON.stringify({ tab: TAB_ID, until: Date.now() + 120000 })); } catch { /* пусто */ } };
@@ -841,6 +855,7 @@ function diagnostics() {
   }
   lines.push(`в базе: товаров ${n('SELECT COUNT(*) n FROM products')}, привязок к площадкам ${n('SELECT COUNT(*) n FROM listings')}, продаж ${n('SELECT COUNT(*) n FROM sales')}, возвратов ${n('SELECT COUNT(*) n FROM returns')}, отзывов ${n('SELECT COUNT(*) n FROM reviews')}`);
   for (const [k, r] of Object.entries(state.live?.results ?? {})) lines.push(`ответ ${k}: статус ${r.status}, ${r.summary}\n    ${String(r.raw ?? '').slice(0, 1200).replace(/\n/g, ' ')}`);
+  lines.push(`журнал запросов (последние 25):\n${(state.reqLog ?? []).slice(-25).map((e) => '  ' + logLine(e)).join('\n') || '  пусто'}`);
   lines.push(`другая вкладка держит загрузку: ${lockHeld() ? 'да' : 'нет'}`);
   return lines.join('\n');
 }
