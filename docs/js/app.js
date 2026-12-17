@@ -296,6 +296,7 @@ function onAppSubmit(e) {
   if (f.id === 'f-conn') {
     const token = v.token?.trim(), clientId = v.clientId?.trim();
     if (!token || (v.marketplace === 'ozon' && !clientId)) { toast(v.marketplace === 'ozon' ? 'Для Ozon нужны Client-Id и Api-Key' : 'Вставьте токен'); return; }
+    if (state.conns.some((c) => c.cabinetId === +v.cabinetId && c.marketplace === v.marketplace && c.token === token)) { toast('Такое подключение в этом кабинете уже есть'); return; }
     state.conns.push({ id: `c${Date.now()}`, cabinet: store.cabinets().find((x) => x.id === +v.cabinetId)?.name, cabinetId: +v.cabinetId, marketplace: v.marketplace, token, clientId: clientId || null, addedAt: new Date().toISOString().slice(0, 10), check: null });
     saveConns(); render();
     syncConnection(state.conns[state.conns.length - 1].id);
@@ -536,6 +537,7 @@ async function syncConnection(id, { silent = false } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c || c.syncing) return;
   c.syncing = true;
+  if (state.tab === 'overview') render();
   if (!silent) toast('Загружаю данные из API: товары, продажи, возвраты, отзывы…');
   try {
     await connRun(id, 'catalog', { quiet: true });
@@ -544,18 +546,23 @@ async function syncConnection(id, { silent = false } = {}) {
       await connRun(id, 'sales', { quiet: true });
       await connRun(id, 'feedbacks', { quiet: true });
     }
-    c.lastSync = Date.now();
+    const items = Object.entries(state.live?.connId === id ? state.live.results : {}).map(([k, r]) => ({ k, ok: !!r.ok, text: String(r.summary ?? '').slice(0, 260) }));
+    c.report = { at: new Date().toLocaleString('ru-RU'), items };
+    if (items.every((i) => i.ok)) c.lastSync = Date.now(); // с ошибками повторим при следующем открытии
     saveConns(); persist();
     if (!silent) { state.cabinet = String(c.cabinetId); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet(); state.preset = 'all'; }
     afterDataChange();
     const res = Object.entries(state.live?.results ?? {});
     const bad = res.filter(([, r]) => !r.ok);
     toast(bad.length ? `Загрузка завершена с ошибками: ${bad.map(([k, r]) => k + ' — ' + r.summary).join('; ').slice(0, 300)}` : 'Данные загружены из API');
-  } finally { c.syncing = false; }
+  } catch (e) {
+    c.report = { at: new Date().toLocaleString('ru-RU'), items: [{ k: 'ошибка', ok: false, text: e.message }] };
+    saveConns(); render(); toast(`Загрузка не удалась: ${e.message}`);
+  } finally { c.syncing = false; if (state.tab === 'overview') render(); }
 }
 async function autoSyncAll() {
   for (const c of state.conns) {
-    if (c.syncing || (c.lastSync && Date.now() - c.lastSync < AUTO_EVERY_MS)) continue;
+    if (c.syncing || (c.report && c.lastSync && Date.now() - c.lastSync < AUTO_EVERY_MS)) continue;
     await syncConnection(c.id, { silent: true });
   }
 }

@@ -36,6 +36,23 @@ const dl = (value, { goodUp = true, neutral = false } = {}) => {
 const bucketLabels = (keys, bucket) => keys.map((k) => (bucket === 'month' ? monthLabel(k) : bucket === 'week' ? `нед. ${shortDay(k)}` : shortDay(k)));
 
 // ───────────── Обзор ─────────────
+// Состояние загрузки из API у выбранного кабинета: что пришло и что нет.
+function cabinetStatus(store, state) {
+  const cab = store.mpScope;
+  if (!cab || cab === 1) return '';
+  const name = store.cabinets().find((c) => c.id === cab)?.name ?? '';
+  const conns = state.conns.filter((c) => c.cabinetId === cab);
+  if (!conns.length) return `<div class="banner">Кабинет «${esc(name)}» без подключений: данных нет. <button class="ghost" data-goto="api">Добавить подключение</button></div>`;
+  return conns.map((c) => {
+    const items = c.report?.items ?? [];
+    const bad = items.filter((i) => !i.ok);
+    const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !c.report ? '<b>Загрузка из API ещё не завершалась.</b>' : bad.length ? `<b class="neg">Загрузка из API: есть ошибки</b> (${esc(c.report.at)})` : `<b class="pos">Загрузка из API прошла</b> (${esc(c.report.at)})`;
+    return `<div class="banner ${bad.length ? '' : 'info'}">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(name)}»: ${head}
+      <ul style="margin:6px 0 8px">${items.map((i) => `<li class="${i.ok ? '' : 'neg'}"><b>${esc(i.k)}</b>: ${esc(i.text)}</li>`).join('')}</ul>
+      <button data-act="conn-sync" data-id="${c.id}" ${c.syncing ? 'disabled' : ''}>Загрузить сейчас</button></div>`;
+  }).join('');
+}
+
 export function overview(ctx) {
   const { store, state } = ctx;
   const A = [state.from, state.to];
@@ -79,6 +96,7 @@ export function overview(ctx) {
   const metrics = [['profit', 'Прибыль'], ['revenue', 'Выручка'], ['expenses', 'Расходы'], ['margin', 'Маржа, %'], ['units', 'Штуки']];
 
   return `
+    ${cabinetStatus(store, state)}
     ${sh.length ? `<div class="banner">⚠ Есть продажи без полного остатка на складе (${sh.length}): себестоимость по ним посчитана не полностью, поэтому прибыль завышена. <a href="#" data-goto="stock">Показать</a></div>` : ''}
     <div class="insights"><h3>Главное за период ${day(state.from)} — ${day(state.to)}</h3><ul>${insights.map((i) => `<li>${i}</li>`).join('')}</ul></div>
     <div class="grid kpis">
