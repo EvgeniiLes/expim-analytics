@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Управленческая аналитика: прибыль, FIFO, остатки</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-in">
+      <div class="brand">
+        <strong>Управленческая аналитика</strong>
+        <span class="muted">Ozon · Wildberries · учёт по FIFO</span>
+      </div>
+      <form class="period" id="period" autocomplete="off">
+        <label>С <input type="date" id="from" required></label>
+        <label>По <input type="date" id="to" required></label>
+        <button type="button" id="all-time" class="ghost">Весь период</button>
+      </form>
+    </div>
+    <nav class="tabs" id="tabs" aria-label="Разделы">
+      <button data-tab="overview" class="on">Обзор</button>
+      <button data-tab="breakdown">Товары и площадки</button>
+      <button data-tab="stock">Остатки</button>
+      <button data-tab="ops">Операции</button>
+      <button data-tab="sync">Синхронизация</button>
+    </nav>
+  </header>
+
+  <main id="app"><p class="muted pad">Загрузка базы данных…</p></main>
+
+  <dialog id="drill">
+    <form method="dialog" class="drill-head">
+      <h2 id="drill-title"></h2>
+      <button class="ghost" aria-label="Закрыть">✕</button>
+    </form>
+    <p class="muted" id="drill-sub"></p>
+    <div class="table-wrap" id="drill-body"></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="vendor/sql-wasm.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

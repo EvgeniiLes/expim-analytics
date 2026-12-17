@@ -1,0 +1,121 @@
+-- Схема БД прототипа управленческой аналитики (SQLite).
+-- Даты хранятся как ISO-текст YYYY-MM-DD, деньги - целые рубли с копейками в REAL
+-- (для прототипа; в боевой системе - INTEGER в копейках или NUMERIC).
+
+PRAGMA foreign_keys = ON;
+
+-- ───────────── Справочники ─────────────
+
+CREATE TABLE products (               -- наш внутренний товар (единый для всех площадок)
+  id    INTEGER PRIMARY KEY,
+  sku   TEXT NOT NULL UNIQUE,
+  name  TEXT NOT NULL
+);
+
+CREATE TABLE marketplaces (
+  id    INTEGER PRIMARY KEY,
+  code  TEXT NOT NULL UNIQUE,         -- 'ozon' | 'wb'
+  name  TEXT NOT NULL
+);
+
+CREATE TABLE listings (               -- как наш товар называется на конкретной площадке
+  id             INTEGER PRIMARY KEY,
+  product_id     INTEGER NOT NULL REFERENCES products(id),
+  marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id),
+  external_id    TEXT NOT NULL,       -- Ozon offer_id / WB nmId или баркод
+  UNIQUE (marketplace_id, external_id)
+);
+
+-- ───────────── Операции ─────────────
+-- source + external_id = ключ идемпотентности: повторная загрузка той же операции
+-- обновляет строку, а не создаёт дубль; изменённая задним числом операция
+-- перезаписывается, после чего пересчитывается FIFO по затронутому товару.
+
+CREATE TABLE purchase_lots (          -- поступления = партии FIFO
+  id          INTEGER PRIMARY KEY,
+  product_id  INTEGER NOT NULL REFERENCES products(id),
+  date        TEXT    NOT NULL,
+  qty         INTEGER NOT NULL CHECK (qty > 0),
+  unit_cost   REAL    NOT NULL CHECK (unit_cost >= 0),
+  source      TEXT    NOT NULL,
+  external_id TEXT    NOT NULL,
+  UNIQUE (source, external_id)
+);
+
+CREATE TABLE sales (
+  id             INTEGER PRIMARY KEY,
+  product_id     INTEGER NOT NULL REFERENCES products(id),
+  marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id),
+  date           TEXT    NOT NULL,
+  qty            INTEGER NOT NULL CHECK (qty > 0),
+  unit_price     REAL    NOT NULL CHECK (unit_price >= 0),
+  source         TEXT    NOT NULL,
+  external_id    TEXT    NOT NULL,
+  UNIQUE (source, external_id)
+);
+
+CREATE TABLE returns (                -- возврат покупателем (часть или вся продажа)
+  id          INTEGER PRIMARY KEY,
+  sale_id     INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  date        TEXT    NOT NULL,
+  qty         INTEGER NOT NULL CHECK (qty > 0),
+  source      TEXT    NOT NULL,
+  external_id TEXT    NOT NULL,
+  UNIQUE (source, external_id)
+);
+
+CREATE TABLE expenses (               -- расходы площадки, привязанные к продаже
+  id      INTEGER PRIMARY KEY,
+  sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  type    TEXT    NOT NULL CHECK (type IN ('commission', 'logistics', 'ads')),
+  amount  REAL    NOT NULL CHECK (amount >= 0),
+  UNIQUE (sale_id, type)
+);
+
+-- ───────────── Расчётный слой (пересобирается кодом, не вводится руками) ─────────────
+
+CREATE TABLE fifo_allocations (       -- какие партии списаны под какую продажу
+  id        INTEGER PRIMARY KEY,
+  sale_id   INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  return_id INTEGER REFERENCES returns(id) ON DELETE CASCADE,  -- не NULL: возврат на склад
+  lot_id    INTEGER NOT NULL REFERENCES purchase_lots(id),
+  date      TEXT    NOT NULL,         -- дата продажи или возврата
+  qty       INTEGER NOT NULL,         -- > 0 списание, < 0 возврат на склад
+  unit_cost REAL    NOT NULL          -- цена партии на момент списания
+);
+CREATE INDEX idx_alloc_sale ON fifo_allocations(sale_id);
+CREATE INDEX idx_alloc_lot  ON fifo_allocations(lot_id);
+
+CREATE TABLE sync_log (               -- журнал загрузок из площадок
+  id         INTEGER PRIMARY KEY,
+  at         TEXT NOT NULL,
+  source     TEXT NOT NULL,
+  scenario   TEXT NOT NULL,
+  received   INTEGER NOT NULL,
+  inserted   INTEGER NOT NULL,
+  updated    INTEGER NOT NULL,
+  unchanged  INTEGER NOT NULL,
+  unmapped   INTEGER NOT NULL DEFAULT 0   -- операции с неизвестным идентификатором товара
+);
+
+-- ───────────── Единый леджер для отчётов и детализации ─────────────
+-- Одна строка = одно движение денег по показателю. Все цифры отчёта - это
+-- SUM(amount) по этому представлению, поэтому "из чего сложилась цифра"
+-- всегда можно показать теми же строками, из которых она посчитана.
+
+CREATE VIEW v_ledger AS
+  SELECT s.date, 'revenue' AS metric, s.product_id, s.marketplace_id,
+         s.id AS sale_id, NULL AS lot_id, s.qty AS qty, s.qty * s.unit_price AS amount
+    FROM sales s
+  UNION ALL
+  SELECT r.date, 'revenue', s.product_id, s.marketplace_id,
+         s.id, NULL, -r.qty, -r.qty * s.unit_price
+    FROM returns r JOIN sales s ON s.id = r.sale_id
+  UNION ALL
+  SELECT a.date, 'cogs', s.product_id, s.marketplace_id,
+         s.id, a.lot_id, a.qty, a.qty * a.unit_cost
+    FROM fifo_allocations a JOIN sales s ON s.id = a.sale_id
+  UNION ALL
+  SELECT s.date, e.type, s.product_id, s.marketplace_id,
+         s.id, NULL, NULL, e.amount
+    FROM expenses e JOIN sales s ON s.id = e.sale_id;
