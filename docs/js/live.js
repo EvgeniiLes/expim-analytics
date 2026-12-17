@@ -15,10 +15,21 @@ const HOSTS = {
   statistics: 'https://statistics-api.wildberries.ru',
 };
 
+// Пауза между запросами к одному хосту: WB режет частые обращения (429).
+const lastCall = new Map();
+const MIN_GAP_MS = 1200;
+async function throttle(host) {
+  const at = Math.max(Date.now(), (lastCall.get(host) ?? 0) + MIN_GAP_MS);
+  lastCall.set(host, at);
+  const wait = at - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+}
+
 async function call(token, host, path, { method = 'GET', query = null, body = null, headers = null, fetchImpl = fetch } = {}) {
   const url = new URL(HOSTS[host] + path);
   for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, String(v));
   try {
+    if (fetchImpl === fetch) await throttle(host);
     const res = await fetchImpl(url, {
       method,
       headers: { ...(headers ?? { Authorization: token }), ...(body ? { 'Content-Type': 'application/json' } : {}) },

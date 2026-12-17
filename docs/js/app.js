@@ -334,11 +334,11 @@ function onAppSubmit(e) {
 // После изменения данных: сохранить, обновить границы и (для «Весь период») период.
 function afterDataChange() {
   persist();
-  const b = store.dateBounds();
-  state.min = b.min; state.asOf = b.max;
-  if (state.preset === 'custom') { if (b.max > state.to && state.to === state.asOf) state.to = b.max; }
+  const prevAsOf = state.asOf;
+  refreshBounds(); // с запасными датами, если операций ещё нет
+  if (state.preset === 'custom') { if (state.asOf > state.to && state.to === prevAsOf) state.to = state.asOf; }
   applyPreset();
-  if (state.preset === 'custom') { if (b.min < state.from) state.from = b.min; if (b.max > state.to) state.to = b.max; }
+  if (state.preset === 'custom') { if (state.min < state.from) state.from = state.min; if (state.asOf > state.to) state.to = state.asOf; }
   fillControls();
   render();
 }
@@ -425,7 +425,7 @@ function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conn
 // Понятное описание ошибки площадки: статус, текст от WB и подсказка по правам.
 function errText(r) {
   const d = typeof r.data === 'object' && r.data ? (r.data.detail || r.data.title || r.data.message || r.data.errorText || '') : String(r.data ?? '').slice(0, 160);
-  const hint = r.status === 401 ? ' Токен не принят или нет права на эту категорию.' : r.status === 403 ? ' У токена нет доступа к этой категории: выдайте её в кабинете WB.' : r.status === 429 ? ' Слишком частые запросы, повторите через минуту.' : r.status === 0 ? ' Нет ответа: сеть, VPN или блокировщик.' : '';
+  const hint = r.status === 401 ? ' Токен не принят или нет права на эту категорию.' : r.status === 403 ? ' У токена нет доступа к этой категории: выдайте её в кабинете WB.' : r.status === 429 ? ' WB ограничил частоту запросов, приложение повторит само через минуту.' : r.status === 0 ? ' Нет ответа: сеть, VPN или блокировщик.' : '';
   return `${r.status || 'нет ответа'}${d ? ' · ' + d : ''}.${hint}`;
 }
 
@@ -444,9 +444,19 @@ async function connRun(id, what, { quiet = false } = {}) {
     c.check = { ok: r.ok, status: r.status, at: stamp() };
     L.results.ping = { ok: r.ok, status: r.status, error: r.error, summary: r.ok ? 'WB отвечает, токен принят' : errText(r), raw: raw(r.data ?? r.error) };
   } else if (what === 'catalog') {
-    const [t, k] = await Promise.all([live.wbTariffs(c.token), live.wbCards(c.token)]);
+    // Тарифы меняются редко: кэш на сутки, при лимите WB берём устаревший кэш.
+    let cache = null;
+    try { cache = JSON.parse(localStorage.getItem('expim-wb-tariffs') || 'null'); } catch { /* пусто */ }
+    let t;
+    if (cache && Date.now() - cache.at < 24 * 3600 * 1000) t = { ok: true, status: 200, items: cache.items, cached: true };
+    else {
+      t = await live.wbTariffs(c.token);
+      if (t.ok) localStorage.setItem('expim-wb-tariffs', JSON.stringify({ at: Date.now(), items: t.items }));
+      else if (cache) t = { ok: true, status: 200, items: cache.items, cached: true };
+    }
+    const k = await live.wbCards(c.token);
     L.tariffs = t.ok ? t.items : null; L.cards = k.ok ? k.items : null;
-    L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}` : errText(t), raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
+    L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}${t.cached ? ' (из кэша)' : ''}` : errText(t), raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
     L.results.cards = { ok: k.ok, status: k.status, error: k.error, summary: k.ok ? `карточек: ${k.items.length}${k.items.length ? '' : ' (в кабинете нет карточек или токен видит другой кабинет)'}` : errText(k), raw: raw(k.ok ? k.items.slice(0, 2) : k.data ?? k.error) };
     c.check = { ok: t.ok || k.ok, status: k.status || t.status, at: stamp() };
     if (!k.ok) toast(`Карточки не загружены: ${errText(k)}`);
@@ -547,7 +557,7 @@ function addCard(nm) {
 async function syncConnection(id, { silent = false } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c || c.syncing) return;
-  c.syncing = true;
+  c.syncing = true; c.lastTry = Date.now();
   if (state.tab === 'overview') render();
   if (!silent) toast('Загружаю данные из API: товары, продажи, возвраты, отзывы…');
   try {
@@ -566,6 +576,9 @@ async function syncConnection(id, { silent = false } = {}) {
     const res = Object.entries(state.live?.results ?? {});
     const bad = res.filter(([, r]) => !r.ok);
     toast(bad.length ? `Загрузка завершена с ошибками: ${bad.map(([k, r]) => k + ' — ' + r.summary).join('; ').slice(0, 300)}` : 'Данные загружены из API');
+    const limited = Object.values(state.live?.results ?? {}).some((r) => r.status === 429);
+    if (limited && (c.retries ?? 0) < 4) { c.retries = (c.retries ?? 0) + 1; setTimeout(() => syncConnection(id, { silent: true }), 66000); }
+    else if (!limited) c.retries = 0;
   } catch (e) {
     c.report = { at: new Date().toLocaleString('ru-RU'), items: [{ k: 'ошибка', ok: false, text: e.message }] };
     saveConns(); render(); toast(`Загрузка не удалась: ${e.message}`);
@@ -575,6 +588,7 @@ async function autoSyncAll() {
   if (state.dataset !== 'live') return;
   for (const c of state.conns) {
     if (c.syncing || (c.report && c.lastSync && Date.now() - c.lastSync < AUTO_EVERY_MS)) continue;
+    if (c.lastTry && Date.now() - c.lastTry < 120000) continue; // не долбим WB после недавней попытки
     await syncConnection(c.id, { silent: true });
   }
 }
