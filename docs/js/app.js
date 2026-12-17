@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.10';
+const BUILD = '2026-12-17.11';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -665,7 +665,9 @@ async function syncConnection(id, { silent = false, force = false } = {}) {
       if (r.ok) { s.tries = 0; s.rateUntil = 0; s.nextAt = Date.now() + step.every; }
       else if (r.status === 429) {
         s.tries++;
-        const wait = Math.min(20 * 60e3, Math.max(live.lastRetryAfter() * 1000, 65e3 * 2 ** (s.tries - 1)));
+        // Продажи (статистика WB): лимит 1 запрос и окно до часа (заголовок скрыт от браузера), поэтому ждём час, а не минуты.
+        const base = step.name === 'sales' ? 3600e3 : 65e3;
+        const wait = Math.min(2 * 3600e3, Math.max(live.lastRetryAfter() * 1000, base * 2 ** (s.tries - 1)));
         s.rateUntil = s.nextAt = Date.now() + wait;
       } else s.nextAt = Date.now() + 10 * 60e3;
       if (r.ok && L.cards && (step.name === 'cards' || step.name === 'products' || step.name === 'tariffs')) importAllCards(L);
