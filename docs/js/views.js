@@ -56,7 +56,7 @@ function cabinetStatus(store, state) {
     const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !c.report?.map || !items.length ? '<b>Загрузка из API ещё не завершалась.</b>' : bad.length ? `<b class="neg">Загрузка из API: есть ошибки</b> (${esc(c.report.at)})` : `<b class="pos">Загрузка из API прошла</b> (${esc(c.report.at)})`;
     return `<div class="banner ${bad.length ? '' : 'info'}">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(names.get(c.cabinetId))}»: ${head}
       <ul style="margin:6px 0 8px">${items.map((i) => `<li class="${i.ok ? '' : 'neg'}"><b>${esc(i.k)}</b>: ${esc(i.text)}</li>`).join('')}</ul>
-      <button data-act="conn-sync" data-id="${c.id}" ${c.syncing ? 'disabled' : ''}>Загрузить сейчас</button></div>`;
+      <button data-act="conn-sync" data-id="${c.id}" ${c.syncing ? 'disabled' : ''}>Загрузить сейчас</button> <button class="ghost" data-act="diag">Скопировать диагностику</button>${state.diag ? `<pre class="sql" style="margin-top:8px">${esc(state.diag)}</pre>` : ''}</div>`;
   }).join('');
 }
 

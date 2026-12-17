@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.7';
+const BUILD = '2026-12-17.8';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -251,6 +251,7 @@ async function act(btn) {
     }
     case 'conn-run': await connRun(v.id, v.what); break;
     case 'conn-sync': await syncConnection(v.id, { force: true }); break;
+    case 'diag': state.diag = diagnostics(); try { await navigator.clipboard.writeText(state.diag); toast('Диагностика скопирована, её можно вставить в чат'); } catch { toast('Диагностика показана на странице'); } render(); break;
     case 'conn-sync-all': for (const c of state.conns) await syncConnection(c.id, { force: true }); break;
     case 'goto-live': $('#dataset').value = 'live'; $('#dataset').dispatchEvent(new Event('change')); break;
     case 'cabinet-delete': {
@@ -594,10 +595,31 @@ const WB_STEPS = [
 ];
 const OZON_STEPS = [{ name: 'products', every: 15 * 60e3, run: 'catalog' }];
 const timers = new Map();
+const TAB_ID = Math.random().toString(36).slice(2);
+const lockHeld = () => { try { const l = JSON.parse(localStorage.getItem('expim-sync-lock') || 'null'); return !!l && l.tab !== TAB_ID && l.until > Date.now(); } catch { return false; } };
+const lockTake = () => { try { localStorage.setItem('expim-sync-lock', JSON.stringify({ tab: TAB_ID, until: Date.now() + 120000 })); } catch { /* пусто */ } };
+const lockFree = () => { try { const l = JSON.parse(localStorage.getItem('expim-sync-lock') || 'null'); if (l?.tab === TAB_ID) localStorage.removeItem('expim-sync-lock'); } catch { /* пусто */ } };
+
+// Текст для диагностики: версия, расписание методов, ответы площадки, что лежит в базе. Токенов в нём нет.
+function diagnostics() {
+  const n = (sql) => { try { return store.one(sql).n; } catch { return '?'; } };
+  const lines = [`версия ${BUILD}, набор «${state.dataset}», ${new Date().toLocaleString('ru-RU')}`];
+  for (const c of state.conns) {
+    lines.push(`подключение ${c.marketplace}, кабинет «${c.cabinet}», длина токена ${(c.token ?? '').length}`);
+    for (const [k, s] of Object.entries(c.steps ?? {})) lines.push(`  ${k}: попыток подряд ${s.tries}, следующий запуск через ${Math.round((s.nextAt - Date.now()) / 1000)} с, пауза после лимита ${s.rateUntil > Date.now() ? 'есть' : 'нет'}`);
+    for (const [k, r] of Object.entries(c.report?.map ?? {})) lines.push(`  итог ${k}: ${r.ok ? 'ок' : 'ошибка'} · ${r.text}`);
+  }
+  lines.push(`в базе: товаров ${n('SELECT COUNT(*) n FROM products')}, привязок к площадкам ${n('SELECT COUNT(*) n FROM listings')}, продаж ${n('SELECT COUNT(*) n FROM sales')}, возвратов ${n('SELECT COUNT(*) n FROM returns')}, отзывов ${n('SELECT COUNT(*) n FROM reviews')}`);
+  for (const [k, r] of Object.entries(state.live?.results ?? {})) lines.push(`ответ ${k}: статус ${r.status}, ${r.summary}\n    ${String(r.raw ?? '').slice(0, 400).replace(/\n/g, ' ')}`);
+  lines.push(`другая вкладка держит загрузку: ${lockHeld() ? 'да' : 'нет'}`);
+  return lines.join('\n');
+}
 
 async function syncConnection(id, { silent = false, force = false } = {}) {
   const c = state.conns.find((x) => x.id === id);
   if (!c || c.syncing) return;
+  if (lockHeld()) { if (!silent) toast('Загрузку уже ведёт другая вкладка с этим сайтом. Закройте лишние вкладки.'); return; }
+  lockTake();
   c.syncing = true;
   if (state.tab === 'overview') render();
   if (!silent) toast('Загружаю данные из API: товары, продажи, возвраты, отзывы…');
@@ -635,7 +657,7 @@ async function syncConnection(id, { silent = false, force = false } = {}) {
   } catch (e) {
     c.report = { at: new Date().toLocaleString('ru-RU'), map: { ошибка: { ok: false, text: e.message } } };
     saveConns(); render(); toast(`Загрузка не удалась: ${e.message}`);
-  } finally { c.syncing = false; if (state.tab === 'overview') render(); }
+  } finally { c.syncing = false; lockFree(); if (state.tab === 'overview') render(); }
 }
 async function autoSyncAll() {
   if (state.dataset !== 'live') return;
