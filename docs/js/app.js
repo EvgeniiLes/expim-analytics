@@ -25,7 +25,12 @@ let store;
 let SQLMOD;
 let sqlTexts;
 const state = {
-  dataset: localStorage.getItem(KEY_DATASET) === 'task' ? 'task' : 'year',
+  dataset: (() => {
+    const s = localStorage.getItem(KEY_DATASET);
+    const hasConns = (localStorage.getItem('expim-connections') || '[]') !== '[]';
+    if (hasConns && !localStorage.getItem('expim-live-default')) { localStorage.setItem('expim-live-default', '1'); return 'live'; }
+    return ['live', 'task', 'year'].includes(s) ? s : 'year';
+  })(),
   tab: 'overview', preset: 'all', from: '', to: '', asOf: '', worldEnd: WORLD_END,
   cmpMode: 'off', cmpCustom: ['', ''], cmpPeriod: null,
   chartMetric: 'profit', paybackProduct: null, reviewFilter: 'attention',
@@ -54,13 +59,16 @@ async function loadDataset() {
   const saved = localStorage.getItem(dbKey(state.dataset));
   let loaded = false;
   if (saved) {
-    try { store = new Store(SQLMOD, sqlTexts, b64ToBytes(saved)); store.dateBounds(); store.productParams(); loaded = true; } catch { loaded = false; }
+    try { store = new Store(SQLMOD, sqlTexts, b64ToBytes(saved)); store.live = state.dataset === 'live'; store.dateBounds(); store.productParams(); loaded = true; } catch { loaded = false; }
   }
   if (!loaded) {
     $('#app').innerHTML = `<p class="muted pad">${state.dataset === 'year' ? 'Загружаю год операций из имитации API и считаю FIFO… (несколько секунд)' : 'Готовлю данные…'}</p>`;
     await new Promise((r) => setTimeout(r, 30));
     store = new Store(SQLMOD, sqlTexts);
-    if (state.dataset === 'year') seedYear(store); else { seed(store); store.setSetting('auto_reply', DEFAULT_AUTO_REPLY); }
+    store.live = state.dataset === 'live';
+    if (state.dataset === 'year') seedYear(store);
+    else if (state.dataset === 'live') store.setSetting('auto_reply', DEFAULT_AUTO_REPLY);
+    else { seed(store); store.setSetting('auto_reply', DEFAULT_AUTO_REPLY); }
     persist();
   }
   state.syncResult = null; state.lastScenario = null; state.lastWindow = null;
@@ -88,8 +96,9 @@ function b64ToBytes(b64) { return Uint8Array.from(atob(b64), (c) => c.charCodeAt
 
 function refreshBounds() {
   const b = store.dateBounds();
-  state.min = b.min ?? '2026-12-01';
-  state.asOf = b.max ?? '2026-12-31';
+  const today = new Date().toISOString().slice(0, 10);
+  state.min = b.min ?? (state.dataset === 'live' ? addDays(today, -90) : '2026-12-01');
+  state.asOf = b.max ?? (state.dataset === 'live' ? today : '2026-12-31');
 }
 function applyPreset() {
   if (state.preset !== 'custom') [state.from, state.to] = preset(state.preset, { min: state.min, max: state.asOf });
@@ -233,6 +242,7 @@ async function act(btn) {
     }
     case 'conn-run': await connRun(v.id, v.what); break;
     case 'conn-sync': await syncConnection(v.id); break;
+    case 'goto-live': $('#dataset').value = 'live'; $('#dataset').dispatchEvent(new Event('change')); break;
     case 'cabinet-delete': {
       if (!confirm('Удалить кабинет и его подключения (токены удалятся из этого браузера)?')) break;
       try { store.deleteCabinet(+v.id); } catch (e) { toast(e.message); break; }
@@ -387,6 +397,7 @@ function applyCabinet() {
 // Подключения общие для обоих наборов данных: привязаны к кабинету по названию.
 // В каждой базе кабинет с таким названием создаётся, если его ещё нет.
 function migrateConns() {
+  if (state.dataset !== 'live') return;
   let changed = false;
   for (const c of state.conns) {
     c.marketplace = (c.marketplace || 'wb').toLowerCase();
@@ -561,6 +572,7 @@ async function syncConnection(id, { silent = false } = {}) {
   } finally { c.syncing = false; if (state.tab === 'overview') render(); }
 }
 async function autoSyncAll() {
+  if (state.dataset !== 'live') return;
   for (const c of state.conns) {
     if (c.syncing || (c.report && c.lastSync && Date.now() - c.lastSync < AUTO_EVERY_MS)) continue;
     await syncConnection(c.id, { silent: true });
@@ -570,7 +582,13 @@ async function autoSyncAll() {
 // Кнопка «Подтянуть из API» на вкладке «Товары» работает с выбранным кабинетом.
 async function syncProducts() {
   const cab = store.mpScope;
-  if (!cab || cab === 1) {
+  if (store.live && !cab) {
+    const all = state.conns;
+    if (!all.length) { toast('Нет подключений: добавьте токен на вкладке «API»'); state.tab = 'api'; render(); return; }
+    for (const c of all) await syncConnection(c.id, { silent: true });
+    return;
+  }
+  if (!store.live && (!cab || cab === 1)) {
     const n = syncCatalog(store); persist(); render();
     toast(`Демо-кабинет: каталог и тарифы обновлены (имитация API), ${n} позиций`);
     return;

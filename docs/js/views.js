@@ -39,15 +39,16 @@ const bucketLabels = (keys, bucket) => keys.map((k) => (bucket === 'month' ? mon
 // Состояние загрузки из API у выбранного кабинета: что пришло и что нет.
 function cabinetStatus(store, state) {
   const cab = store.mpScope;
-  if (!cab || cab === 1) return '';
-  const name = store.cabinets().find((c) => c.id === cab)?.name ?? '';
-  const conns = state.conns.filter((c) => c.cabinetId === cab);
-  if (!conns.length) return `<div class="banner">Кабинет «${esc(name)}» без подключений: данных нет. <button class="ghost" data-goto="api">Добавить подключение</button></div>`;
+  if (store.live && !state.conns.length) return '<div class="banner">Набор «Мои данные» пуст: здесь только то, что придёт из ваших кабинетов. <button data-goto="api">Добавить подключение</button></div>';
+  if (!store.live && (!cab || cab === 1)) return '';
+  const names = new Map(store.cabinets().map((c) => [c.id, c.name]));
+  const conns = state.conns.filter((c) => (!cab || c.cabinetId === cab) && names.has(c.cabinetId));
+  if (!conns.length) return `<div class="banner">Кабинет «${esc(names.get(cab) ?? '')}» без подключений: данных нет. <button class="ghost" data-goto="api">Добавить подключение</button></div>`;
   return conns.map((c) => {
     const items = c.report?.items ?? [];
     const bad = items.filter((i) => !i.ok);
     const head = c.syncing ? '<b>Идёт загрузка из API…</b>' : !c.report ? '<b>Загрузка из API ещё не завершалась.</b>' : bad.length ? `<b class="neg">Загрузка из API: есть ошибки</b> (${esc(c.report.at)})` : `<b class="pos">Загрузка из API прошла</b> (${esc(c.report.at)})`;
-    return `<div class="banner ${bad.length ? '' : 'info'}">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(name)}»: ${head}
+    return `<div class="banner ${bad.length ? '' : 'info'}">${c.marketplace === 'ozon' ? 'Ozon' : 'WB'} · «${esc(names.get(c.cabinetId))}»: ${head}
       <ul style="margin:6px 0 8px">${items.map((i) => `<li class="${i.ok ? '' : 'neg'}"><b>${esc(i.k)}</b>: ${esc(i.text)}</li>`).join('')}</ul>
       <button data-act="conn-sync" data-id="${c.id}" ${c.syncing ? 'disabled' : ''}>Загрузить сейчас</button></div>`;
   }).join('');
@@ -547,14 +548,15 @@ export function api(ctx) {
     в браузер и в репозиторий не попадают, а запросы к площадкам и к ИИ делает сервер (автоматически по расписанию, с журналом и повторами).
     Здесь, в демо, ключ можно ввести самому для проверки: он сохраняется только в этом браузере (<code>localStorage</code>) и уходит только на домены площадок.
     Используйте ключи <b>только на чтение</b>; записывающих запросов (ответ на отзыв, решение по возврату) в демо нет намеренно.</div>
+    ${state.dataset !== 'live' ? '<div class="banner info">Реальные кабинеты (токены WB и Ozon) работают в наборе данных <b>«Мои данные»</b>. Сейчас открыт демонстрационный набор. <button data-act="goto-live">Перейти к моим данным</button></div>' : `
     <section class="card" style="margin-bottom:14px"><h2>Кабинеты магазинов</h2>
       <p class="muted">Кабинет объединяет подключения одного магазина к разным площадкам. Выбранный справа вверху кабинет определяет, чьи продажи, возвраты и отзывы показаны. Из боевых подключений WB в кабинет загружаются карточки, тарифы, отзывы, продажи и возвраты; закупки для себестоимости добавляются вручную на вкладке «Операции» (или приходят из учётной системы).</p>
       ${store.cabinets().map(cabCard).join('')}
       <form class="f" id="f-cabinet" style="margin-top:14px"><div class="row" style="grid-template-columns:2fr 1fr"><label>Новый кабинет<input name="name" required placeholder="Например, ИП Иванов"></label><button>Создать кабинет</button></div></form></section>
-    ${liveCard}
-    <h2>Загрузка демо-данных</h2>
+    ${liveCard}`}
+    ${state.dataset !== 'live' ? `<h2>Загрузка демо-данных</h2>
     ${syncBlock}
-    ${result}
+    ${result}` : ''}
     <div class="grid two">
       <section class="card"><h2>Ключ ИИ (необязательно)</h2>
         <form class="f" id="f-key"><label>Ключ Anthropic API<input type="password" name="key" placeholder="${state.aiKey ? '••••' + state.aiKey.slice(-4) : 'sk-ant-…'}" autocomplete="off"></label>

@@ -60,7 +60,8 @@ export class Store {
     return this.one('SELECT id FROM marketplaces WHERE cabinet_id = :cab AND code = :code', { cab: cabinetId, code }).id;
   }
   // ── кабинеты магазинов ──
-  cabinets() { return this.all('SELECT id, name FROM cabinets ORDER BY id'); }
+  // В наборе «Мои данные» демо-кабинет (id 1) скрыт: там только то, что пришло из ваших API.
+  cabinets() { return this.all('SELECT id, name FROM cabinets WHERE (:live = 0 OR id != 1) ORDER BY id', { live: this.live ? 1 : 0 }); }
   addCabinet(name) {
     const n = String(name ?? '').trim();
     if (!n) throw new Error('Укажите название кабинета');
