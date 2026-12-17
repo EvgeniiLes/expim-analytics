@@ -1,4 +1,4 @@
-// Слой данных: SQLite (sql.js) + идемпотентный приём операций + пересчёт FIFO.
+﻿// Слой данных: SQLite (sql.js) + идемпотентный приём операций + пересчёт FIFO.
 // Работает одинаково в браузере и в Node: sql.js и тексты SQL передаются снаружи.
 import { allocateFifo } from './fifo.js';
 
@@ -26,10 +26,31 @@ export class Store {
   run(query, params = {}) { this.db.run(query, prefix(params)); }
   export() { return this.db.export(); }
 
+  // Транзакция с вложенностью: вложенный вызов просто выполняется внутри внешней.
   tx(fn) {
+    if (this._depth) return fn();
+    this._depth = 1;
     this.db.run('BEGIN');
     try { const r = fn(); this.db.run('COMMIT'); return r; }
     catch (e) { this.db.run('ROLLBACK'); throw e; }
+    finally { this._depth = 0; }
+  }
+
+  // Пакетная загрузка: пересчёт FIFO откладывается и выполняется один раз на каждый затронутый товар.
+  batch(fn) {
+    return this.tx(() => {
+      this._pending = new Set();
+      try { return fn(); }
+      finally {
+        const pending = this._pending;
+        this._pending = null;
+        for (const id of pending) this.recompute(id);
+      }
+    });
+  }
+  touch(productId) {
+    if (this._pending) this._pending.add(productId);
+    else this.recompute(productId);
   }
 
   // ── справочники ──
@@ -39,7 +60,9 @@ export class Store {
   }
   ensureProduct(sku, name) {
     this.run('INSERT OR IGNORE INTO products(sku, name) VALUES (:sku, :name)', { sku, name });
-    return this.one('SELECT id FROM products WHERE sku = :sku', { sku }).id;
+    const id = this.one('SELECT id FROM products WHERE sku = :sku', { sku }).id;
+    this.run('INSERT OR IGNORE INTO product_params(product_id) VALUES (:id)', { id });
+    return id;
   }
   linkListing(productId, marketplaceId, externalId) {
     this.run('INSERT OR IGNORE INTO listings(product_id, marketplace_id, external_id) VALUES (:p, :m, :e)',
@@ -63,12 +86,12 @@ export class Store {
       if (cur) {
         this.run('UPDATE purchase_lots SET product_id=:p, date=:d, qty=:q, unit_cost=:c WHERE id=:id',
           { p: productId, d: date, q: qty, c: unitCost, id: cur.id });
-        if (cur.product_id !== productId) this.recompute(cur.product_id);
+        if (cur.product_id !== productId) this.touch(cur.product_id);
       } else {
         this.run('INSERT INTO purchase_lots(product_id,date,qty,unit_cost,source,external_id) VALUES (:p,:d,:q,:c,:s,:e)',
           { p: productId, d: date, q: qty, c: unitCost, s: source, e: externalId });
       }
-      this.recompute(productId);
+      this.touch(productId);
       return cur ? 'updated' : 'inserted';
     });
   }
@@ -85,19 +108,19 @@ export class Store {
         id = cur.id;
         this.run('UPDATE sales SET product_id=:p, marketplace_id=:m, date=:d, qty=:q, unit_price=:u WHERE id=:id',
           { p: productId, m: marketplaceId, d: date, q: qty, u: unitPrice, id });
-        if (cur.product_id !== productId) this.recompute(cur.product_id);
+        if (cur.product_id !== productId) this.touch(cur.product_id);
       } else {
         this.run('INSERT INTO sales(product_id,marketplace_id,date,qty,unit_price,source,external_id) VALUES (:p,:m,:d,:q,:u,:s,:e)',
           { p: productId, m: marketplaceId, d: date, q: qty, u: unitPrice, s: source, e: externalId });
         id = this.one('SELECT id FROM sales WHERE source=:s AND external_id=:e', { s: source, e: externalId }).id;
       }
       if (fees) this.setFees(id, fees);
-      this.recompute(productId);
+      this.touch(productId);
       return cur ? 'updated' : 'inserted';
     });
   }
 
-  upsertReturn({ source, externalId, saleId, date, qty }) {
+  upsertReturn({ source, externalId, saleId, date, qty, reason = null }) {
     check(date, qty, 0);
     const sale = this.one('SELECT id, product_id, qty FROM sales WHERE id = :id', { id: saleId });
     if (!sale) throw new Error('Продажа не найдена');
@@ -105,12 +128,12 @@ export class Store {
     const already = this.one('SELECT COALESCE(SUM(qty),0) AS q FROM returns WHERE sale_id=:id AND id != :self',
       { id: saleId, self: cur ? cur.id : -1 }).q;
     if (already + qty > sale.qty) throw new Error(`Нельзя вернуть больше, чем продано (продано ${sale.qty}, уже возвращено ${already})`);
-    if (cur && cur.sale_id === saleId && cur.date === date && cur.qty === qty) return 'unchanged';
+    if (cur && cur.sale_id === saleId && cur.date === date && cur.qty === qty && (cur.reason ?? null) === reason) return 'unchanged';
     return this.tx(() => {
-      if (cur) this.run('UPDATE returns SET sale_id=:sid, date=:d, qty=:q WHERE id=:id', { sid: saleId, d: date, q: qty, id: cur.id });
-      else this.run('INSERT INTO returns(sale_id,date,qty,source,external_id) VALUES (:sid,:d,:q,:s,:e)',
-        { sid: saleId, d: date, q: qty, s: source, e: externalId });
-      this.recompute(sale.product_id);
+      if (cur) this.run('UPDATE returns SET sale_id=:sid, date=:d, qty=:q, reason=:r WHERE id=:id', { sid: saleId, d: date, q: qty, r: reason, id: cur.id });
+      else this.run('INSERT INTO returns(sale_id,date,qty,reason,source,external_id) VALUES (:sid,:d,:q,:r,:s,:e)',
+        { sid: saleId, d: date, q: qty, r: reason, s: source, e: externalId });
+      this.touch(sale.product_id);
       return cur ? 'updated' : 'inserted';
     });
   }
@@ -205,6 +228,149 @@ export class Store {
                       ORDER BY r.date, r.id`);
   }
   syncLog() { return this.all('SELECT * FROM sync_log ORDER BY id DESC LIMIT 20'); }
+
+  // ── отзывы и настройки ──
+  upsertReview({ source, externalId, productId, marketplaceId, date, rating, text }) {
+    if (!(rating >= 1 && rating <= 5)) throw new Error('Оценка должна быть от 1 до 5');
+    const cur = this.one('SELECT * FROM reviews WHERE source=:s AND external_id=:e', { s: source, e: externalId });
+    if (cur && cur.rating === rating && cur.text === text && cur.date === date) return 'unchanged';
+    // Наш ответ не перезаписывается повторной загрузкой.
+    if (cur) {
+      this.run('UPDATE reviews SET rating=:r, text=:t, date=:d WHERE id=:id', { r: rating, t: text, d: date, id: cur.id });
+      return 'updated';
+    }
+    this.run(`INSERT INTO reviews(marketplace_id, product_id, date, rating, text, source, external_id)
+              VALUES (:m, :p, :d, :r, :t, :s, :e)`, { m: marketplaceId, p: productId, d: date, r: rating, t: text, s: source, e: externalId });
+    return 'inserted';
+  }
+  setReviewAnswer(id, answer, by) {
+    this.run('UPDATE reviews SET answer=:a, answered_at=:t, answered_by=:b WHERE id=:id',
+      { a: answer, t: new Date().toISOString().slice(0, 10), b: by, id });
+  }
+  listReviews({ from, to, onlyUnanswered = false, maxRating = 5, productId = null, marketplaceId = null, limit = 200 }) {
+    return this.all(
+      `SELECT r.id, r.date, r.rating, r.text, r.answer, r.answered_by, r.product_id, r.marketplace_id,
+              p.name AS product, m.name AS marketplace
+         FROM reviews r JOIN products p ON p.id = r.product_id JOIN marketplaces m ON m.id = r.marketplace_id
+        WHERE r.date BETWEEN :from AND :to AND r.rating <= :max
+          AND (:un = 0 OR r.answer IS NULL) AND (:p IS NULL OR r.product_id = :p) AND (:m IS NULL OR r.marketplace_id = :m)
+        ORDER BY r.date DESC, r.id DESC LIMIT :limit`,
+      { from, to, max: maxRating, un: onlyUnanswered ? 1 : 0, p: productId, m: marketplaceId, limit });
+  }
+  reviewStats(from, to) {
+    return this.all(
+      `SELECT p.id AS product_id, p.name AS product, m.name AS marketplace, COUNT(*) AS n, AVG(r.rating) AS avg,
+              SUM(r.rating <= 2) AS negative, SUM(r.answer IS NULL) AS unanswered
+         FROM reviews r JOIN products p ON p.id = r.product_id JOIN marketplaces m ON m.id = r.marketplace_id
+        WHERE r.date BETWEEN :from AND :to GROUP BY p.id, m.id ORDER BY p.name, m.name`, { from, to });
+  }
+  getSetting(key, fallback) {
+    const r = this.one('SELECT value FROM settings WHERE key = :k', { k: key });
+    return r ? JSON.parse(r.value) : fallback;
+  }
+  setSetting(key, value) {
+    this.run('INSERT INTO settings(key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value', { k: key, v: JSON.stringify(value) });
+  }
+  productParams() {
+    return this.all(`SELECT p.id AS product_id, p.name AS product, q.lead_days, q.safety_days, q.cover_days, q.incoming_qty, q.incoming_date
+                       FROM products p JOIN product_params q ON q.product_id = p.id ORDER BY p.name`);
+  }
+  setIncoming(productId, qty, date) {
+    this.run('UPDATE product_params SET incoming_qty=:q, incoming_date=:d WHERE product_id=:p', { q: qty, d: qty > 0 ? date : null, p: productId });
+  }
+  setProductParams(productId, { lead_days, safety_days, cover_days }) {
+    for (const v of [lead_days, safety_days, cover_days]) if (!Number.isInteger(v) || v < 0) throw new Error('Сроки задаются целым числом дней');
+    if (cover_days < 1) throw new Error('Горизонт заказа должен быть не меньше 1 дня');
+    this.run('UPDATE product_params SET lead_days=:l, safety_days=:s, cover_days=:c WHERE product_id=:p',
+      { l: lead_days, s: safety_days, c: cover_days, p: productId });
+  }
+
+  // ── динамика, возвраты, деньги ──
+  // Показатели по корзинам времени; bucket: 'day' | 'week' (понедельник) | 'month'.
+  series({ from, to, bucket = 'month', productId = null, marketplaceId = null }) {
+    const expr = { day: 'l.date', week: "date(l.date, 'weekday 0', '-6 days')", month: "strftime('%Y-%m', l.date)" }[bucket];
+    if (!expr) throw new Error('bucket');
+    return this.all(
+      `SELECT ${expr} AS key,
+              SUM(CASE WHEN l.metric='revenue' THEN l.amount ELSE 0 END) AS revenue,
+              SUM(CASE WHEN l.metric='cogs' THEN l.amount ELSE 0 END) AS cogs,
+              SUM(CASE WHEN l.metric IN ('commission','logistics','ads') THEN l.amount ELSE 0 END) AS expenses,
+              SUM(CASE WHEN l.metric='revenue' THEN l.qty ELSE 0 END) AS units
+         FROM v_ledger l
+        WHERE l.date BETWEEN :from AND :to AND (:p IS NULL OR l.product_id = :p) AND (:m IS NULL OR l.marketplace_id = :m)
+        GROUP BY key ORDER BY key`, { from, to, p: productId, m: marketplaceId })
+      .map((r) => ({ ...r, profit: r.revenue - r.cogs - r.expenses }));
+  }
+  // Возвраты по когорте продаж: сколько из проданного в периоде вернули (в любую дату).
+  returnsBySale(from, to) {
+    return this.all(
+      `SELECT p.id AS product_id, p.name AS product, m.id AS marketplace_id, m.name AS marketplace,
+              SUM(s.qty) AS sold,
+              SUM(COALESCE(rt.q, 0)) AS returned,
+              SUM(s.qty * s.unit_price) AS revenue,
+              SUM(COALESCE(rt.q, 0) * s.unit_price) AS refunded,
+              SUM(COALESCE(rt.q, 0) * 1.0 / s.qty * COALESCE(fe.f, 0)) AS sunk_expenses
+         FROM sales s
+         JOIN products p ON p.id = s.product_id JOIN marketplaces m ON m.id = s.marketplace_id
+         LEFT JOIN (SELECT sale_id, SUM(qty) AS q FROM returns GROUP BY sale_id) rt ON rt.sale_id = s.id
+         LEFT JOIN (SELECT sale_id, SUM(amount) AS f FROM expenses GROUP BY sale_id) fe ON fe.sale_id = s.id
+        WHERE s.date BETWEEN :from AND :to GROUP BY p.id, m.id ORDER BY p.name, m.name`, { from, to });
+  }
+  returnReasons(from, to) {
+    return this.all(
+      `SELECT COALESCE(r.reason, 'не указана') AS reason, SUM(r.qty) AS qty, SUM(r.qty * s.unit_price) AS amount
+         FROM returns r JOIN sales s ON s.id = r.sale_id WHERE s.date BETWEEN :from AND :to
+        GROUP BY reason ORDER BY qty DESC`, { from, to });
+  }
+  returnsMonthly(from, to) {
+    return this.all(
+      `SELECT strftime('%Y-%m', s.date) AS key, SUM(s.qty) AS sold, SUM(COALESCE(rt.q, 0)) AS returned
+         FROM sales s LEFT JOIN (SELECT sale_id, SUM(qty) AS q FROM returns GROUP BY sale_id) rt ON rt.sale_id = s.id
+        WHERE s.date BETWEEN :from AND :to GROUP BY key ORDER BY key`, { from, to });
+  }
+  // Денежные потоки: закупки (−) и чистые поступления от продаж без себестоимости (+): выручка − расходы площадок.
+  cashFlows(from, to, productId = null) {
+    return this.all(
+      `SELECT date, SUM(flow) AS flow FROM (
+         SELECT date, -qty * unit_cost AS flow FROM purchase_lots WHERE (:p IS NULL OR product_id = :p)
+         UNION ALL
+         SELECT date, CASE WHEN metric = 'revenue' THEN amount ELSE -amount END
+           FROM v_ledger WHERE metric IN ('revenue','commission','logistics','ads') AND (:p IS NULL OR product_id = :p))
+        WHERE date BETWEEN :from AND :to GROUP BY date ORDER BY date`, { from, to, p: productId });
+  }
+  // Данные для окупаемости партий: что и когда списано из партии и сколько чистых денег это принесло на единицу.
+  lotProceeds() {
+    return this.all(
+      `SELECT a.lot_id, a.date, a.qty,
+              s.unit_price - COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.sale_id = s.id), 0) * 1.0 / s.qty AS net_unit
+         FROM fifo_allocations a JOIN sales s ON s.id = a.sale_id ORDER BY a.lot_id, a.date, a.id`);
+  }
+  lots() {
+    return this.all(`SELECT l.id, l.product_id, p.name AS product, l.date, l.qty, l.unit_cost
+                       FROM purchase_lots l JOIN products p ON p.id = l.product_id ORDER BY l.date, l.id`);
+  }
+  netUnits(from, to) {
+    return this.all(
+      `SELECT product_id, SUM(qty) AS units FROM v_ledger WHERE metric = 'revenue' AND date BETWEEN :from AND :to GROUP BY product_id`,
+      { from, to });
+  }
+
+  // Безопасное чтение для ИИ: только один SELECT/WITH, режим query_only, лимит строк.
+  readonlySql(query, limit = 200) {
+    const q = String(query).trim().replace(/;+\s*$/, '');
+    if (!/^(select|with)\b/i.test(q)) throw new Error('Разрешены только запросы SELECT/WITH');
+    if (q.includes(';')) throw new Error('Разрешён только один запрос');
+    if (/\b(insert|update|delete|drop|alter|create|attach|detach|pragma|replace|vacuum)\b/i.test(q)) throw new Error('Запрещённое слово в запросе');
+    this.db.run('PRAGMA query_only = ON');
+    try {
+      const st = this.db.prepare(q);
+      const columns = st.getColumnNames();
+      const rows = [];
+      while (st.step() && rows.length < limit) rows.push(st.get());
+      st.free();
+      return { columns, rows, truncated: rows.length >= limit };
+    } finally { this.db.run('PRAGMA query_only = OFF'); }
+  }
   logSync(row) {
     this.run(`INSERT INTO sync_log(at, source, scenario, received, inserted, updated, unchanged, unmapped)
               VALUES (:at, :source, :scenario, :received, :inserted, :updated, :unchanged, :unmapped)`, row);

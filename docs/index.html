@@ -14,17 +14,31 @@
         <span class="muted">Ozon · Wildberries · учёт по FIFO</span>
       </div>
       <form class="period" id="period" autocomplete="off">
-        <label>С <input type="date" id="from" required></label>
-        <label>По <input type="date" id="to" required></label>
-        <button type="button" id="all-time" class="ghost">Весь период</button>
+        <label>Данные
+          <select id="dataset">
+            <option value="year">Демо: год Ozon + WB</option>
+            <option value="task">Тестовые данные из задания</option>
+          </select></label>
+        <label>Период <select id="preset"></select></label>
+        <label class="dates">С <input type="date" id="from" required></label>
+        <label class="dates">По <input type="date" id="to" required></label>
+        <label>Сравнение <select id="cmp-mode"></select></label>
+        <span class="cmp-custom" id="cmp-custom" hidden>
+          <input type="date" id="cmp-from" aria-label="Сравнение: с"> — <input type="date" id="cmp-to" aria-label="Сравнение: по">
+        </span>
+        <span class="muted cmp-note" id="cmp-note"></span>
       </form>
     </div>
     <nav class="tabs" id="tabs" aria-label="Разделы">
       <button data-tab="overview" class="on">Обзор</button>
       <button data-tab="breakdown">Товары и площадки</button>
-      <button data-tab="stock">Остатки</button>
+      <button data-tab="stock">Остатки и дозаказ</button>
+      <button data-tab="payback">Окупаемость</button>
+      <button data-tab="returns">Возвраты</button>
+      <button data-tab="reviews">Отзывы</button>
+      <button data-tab="ai">ИИ-разбор</button>
       <button data-tab="ops">Операции</button>
-      <button data-tab="sync">Синхронизация</button>
+      <button data-tab="api">API</button>
     </nav>
   </header>
 

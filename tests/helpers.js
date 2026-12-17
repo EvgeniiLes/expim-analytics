@@ -16,3 +16,11 @@ export async function newStore({ withSeed = true } = {}) {
   if (withSeed) seed(store);
   return store;
 }
+
+export async function newYearStore() {
+  const { seedYear } = await import('../docs/js/seed.js');
+  const SQL = await initSqlJs();
+  const store = new Store(SQL, sql);
+  seedYear(store);
+  return store;
+}

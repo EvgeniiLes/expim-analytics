@@ -1,4 +1,4 @@
--- Схема БД прототипа управленческой аналитики (SQLite).
+﻿-- Схема БД прототипа управленческой аналитики (SQLite).
 -- Даты хранятся как ISO-текст YYYY-MM-DD, деньги - целые рубли с копейками в REAL
 -- (для прототипа; в боевой системе - INTEGER в копейках или NUMERIC).
 
@@ -59,6 +59,7 @@ CREATE TABLE returns (                -- возврат покупателем (
   sale_id     INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
   date        TEXT    NOT NULL,
   qty         INTEGER NOT NULL CHECK (qty > 0),
+  reason      TEXT,                   -- причина возврата из API площадки
   source      TEXT    NOT NULL,
   external_id TEXT    NOT NULL,
   UNIQUE (source, external_id)
@@ -70,6 +71,36 @@ CREATE TABLE expenses (               -- расходы площадки, при
   type    TEXT    NOT NULL CHECK (type IN ('commission', 'logistics', 'ads')),
   amount  REAL    NOT NULL CHECK (amount >= 0),
   UNIQUE (sale_id, type)
+);
+
+CREATE TABLE product_params (         -- параметры планирования закупок (редактируются)
+  product_id  INTEGER PRIMARY KEY REFERENCES products(id),
+  lead_days   INTEGER NOT NULL DEFAULT 14 CHECK (lead_days >= 0),   -- срок поставки
+  safety_days INTEGER NOT NULL DEFAULT 7  CHECK (safety_days >= 0), -- страховой запас
+  cover_days  INTEGER NOT NULL DEFAULT 45 CHECK (cover_days > 0),   -- на сколько дней заказывать
+  incoming_qty  INTEGER NOT NULL DEFAULT 0,                          -- заказано у поставщика и ещё в пути (из ERP)
+  incoming_date TEXT                                                 -- когда ожидается поставка
+);
+
+CREATE TABLE reviews (                -- отзывы покупателей с площадок
+  id             INTEGER PRIMARY KEY,
+  marketplace_id INTEGER NOT NULL REFERENCES marketplaces(id),
+  product_id     INTEGER NOT NULL REFERENCES products(id),
+  date           TEXT    NOT NULL,
+  rating         INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  text           TEXT    NOT NULL,
+  source         TEXT    NOT NULL,
+  external_id    TEXT    NOT NULL,
+  answer         TEXT,               -- наш ответ (NULL = без ответа)
+  answered_at    TEXT,
+  answered_by    TEXT CHECK (answered_by IN ('auto', 'ai', 'manual')),
+  UNIQUE (source, external_id)
+);
+CREATE INDEX idx_reviews_date ON reviews(date);
+
+CREATE TABLE settings (               -- настройки сервиса (правила автоответов и т.п.), JSON в value
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 -- ───────────── Расчётный слой (пересобирается кодом, не вводится руками) ─────────────

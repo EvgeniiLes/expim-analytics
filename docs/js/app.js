@@ -1,46 +1,70 @@
 import { Store, totals } from './db.js';
-import { seed } from './seed.js';
+import { seed, seedYear } from './seed.js';
 import { ingest } from './ingest.js';
 import { fetchOzon, fetchWb, normalizeOzon, normalizeWb, SCENARIOS } from './adapters.js';
+import { syncFromApi } from './sync.js';
+import { WORLD_END } from './datagen.js';
+import { PRESETS, COMPARE, preset, comparePeriod } from './periods.js';
+import { autoReview } from './analytics.js';
+import { runAutoReplies, DEFAULT_AUTO_REPLY } from './reviews.js';
+import * as ai from './ai.js';
+import { esc, money, day, signCls, md } from './format.js';
+import * as V from './views.js';
 
-const DB_KEY = 'expim-analytics-db-v1';
-const LABEL = { revenue: 'Выручка', cogs: 'Себестоимость (FIFO)', expenses: 'Расходы', commission: 'Комиссия',
-  logistics: 'Логистика', ads: 'Реклама', profit: 'Прибыль' };
+const KEY_AI = 'expim-anthropic-key';
+const KEY_DATASET = 'expim-dataset';
+const dbKey = (ds) => `expim-analytics-db-v2-${ds}`;
 const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const money = (n) => new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', maximumFractionDigits: 2, minimumFractionDigits: 0 }).format(n);
-const pct = (n) => (n === null || n === undefined ? '—' : `${(n * 100).toFixed(1).replace('.', ',')}%`);
-const day = (iso) => iso.split('-').reverse().join('.');
-const signCls = (n) => (n > 0 ? 'pos' : n < 0 ? 'neg' : '');
 
 let store;
 let SQLMOD;
-const state = { tab: 'overview', from: '', to: '', lastScenario: null, syncResult: null };
+let sqlTexts;
+const state = {
+  dataset: localStorage.getItem(KEY_DATASET) === 'task' ? 'task' : 'year',
+  tab: 'overview', preset: 'all', from: '', to: '', asOf: '', worldEnd: WORLD_END,
+  cmpMode: 'off', cmpCustom: ['', ''], cmpPeriod: null,
+  chartMetric: 'profit', paybackProduct: null, reviewFilter: 'attention',
+  lastScenario: null, syncResult: null, lastWindow: null,
+  aiKey: localStorage.getItem(KEY_AI) || '',
+};
+const chat = { history: [], log: [], busy: false };
 
-// ───────────── запуск ─────────────
+// ───────────── запуск и данные ─────────────
 async function boot() {
   const [schema, report, stock] = await Promise.all(['schema', 'report', 'stock'].map((n) =>
     fetch(`sql/${n}.sql`).then((r) => { if (!r.ok) throw new Error(`sql/${n}.sql: ${r.status}`); return r.text(); })));
   SQLMOD = await window.initSqlJs({ locateFile: () => 'vendor/sql-wasm.wasm' });
-  const sql = { schema, report, stock };
-  const saved = localStorage.getItem(DB_KEY);
-  try {
-    if (!saved) throw new Error('empty');
-    store = new Store(SQLMOD, sql, b64ToBytes(saved));
-    store.dateBounds(); // проверка, что база читается
-  } catch {
-    store = new Store(SQLMOD, sql);
-    seed(store);
+  sqlTexts = { schema, report, stock };
+  fillControls();
+  bind();
+  await loadDataset();
+}
+
+async function loadDataset() {
+  const saved = localStorage.getItem(dbKey(state.dataset));
+  let loaded = false;
+  if (saved) {
+    try { store = new Store(SQLMOD, sqlTexts, b64ToBytes(saved)); store.dateBounds(); store.productParams(); loaded = true; } catch { loaded = false; }
+  }
+  if (!loaded) {
+    $('#app').innerHTML = `<p class="muted pad">${state.dataset === 'year' ? 'Загружаю год операций из имитации API и считаю FIFO… (несколько секунд)' : 'Готовлю данные…'}</p>`;
+    await new Promise((r) => setTimeout(r, 30));
+    store = new Store(SQLMOD, sqlTexts);
+    if (state.dataset === 'year') seedYear(store); else { seed(store); store.setSetting('auto_reply', DEFAULT_AUTO_REPLY); }
     persist();
   }
-  store.sqlTexts = sql;
-  setPeriodAll();
-  bind();
+  state.syncResult = null; state.lastScenario = null; state.lastWindow = null;
+  state.paybackProduct = null;
+  chat.history = []; chat.log = [];
+  state.preset = 'all'; state.cmpMode = 'off';
+  refreshBounds();
+  applyPreset();
+  fillControls();
   render();
 }
 
 function persist() {
-  try { localStorage.setItem(DB_KEY, bytesToB64(store.export())); } catch { /* квота: работаем без сохранения */ }
+  try { localStorage.setItem(dbKey(state.dataset), bytesToB64(store.export())); } catch { /* квота: работаем без сохранения */ }
 }
 function bytesToB64(bytes) {
   let s = '';
@@ -49,12 +73,45 @@ function bytesToB64(bytes) {
 }
 function b64ToBytes(b64) { return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); }
 
-function setPeriodAll() {
+function refreshBounds() {
   const b = store.dateBounds();
-  state.from = b.min ?? '2026-12-01';
-  state.to = b.max ?? '2026-12-31';
-  $('#from').value = state.from;
-  $('#to').value = state.to;
+  state.min = b.min ?? '2026-12-01';
+  state.asOf = b.max ?? '2026-12-31';
+}
+function applyPreset() {
+  if (state.preset !== 'custom') [state.from, state.to] = preset(state.preset, { min: state.min, max: state.asOf });
+  state.cmpPeriod = comparePeriod(state.cmpMode, state.from, state.to, state.cmpCustom);
+}
+
+// ───────────── панель периода ─────────────
+function fillControls() {
+  $('#dataset').value = state.dataset;
+  $('#preset').innerHTML = [...Object.entries(PRESETS), ['custom', 'Свой период']].map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+  $('#cmp-mode').innerHTML = Object.entries(COMPARE).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+  $('#preset').value = state.preset;
+  $('#cmp-mode').value = state.cmpMode;
+  $('#from').value = state.from; $('#to').value = state.to;
+  $('#cmp-custom').hidden = state.cmpMode !== 'custom';
+  $('#cmp-from').value = state.cmpCustom[0] || ''; $('#cmp-to').value = state.cmpCustom[1] || '';
+  $('#cmp-note').textContent = state.cmpPeriod ? `сравниваем с ${day(state.cmpPeriod[0])} — ${day(state.cmpPeriod[1])}` : '';
+}
+function onPeriodChange(source) {
+  if (source === 'preset') state.preset = $('#preset').value;
+  if (source === 'dates') {
+    if (!$('#from').value || !$('#to').value || $('#from').value > $('#to').value) { toast('Начало периода должно быть не позже конца'); fillControls(); return; }
+    state.from = $('#from').value; state.to = $('#to').value; state.preset = 'custom';
+  }
+  if (source === 'cmp') {
+    state.cmpMode = $('#cmp-mode').value;
+    if (state.cmpMode === 'custom' && !state.cmpCustom[0]) {
+      const p = comparePeriod('prev', state.from, state.to);
+      state.cmpCustom = [p[0], p[1]];
+    }
+  }
+  if (source === 'cmp-dates') state.cmpCustom = [$('#cmp-from').value, $('#cmp-to').value];
+  applyPreset();
+  fillControls();
+  render();
 }
 
 // ───────────── события ─────────────
@@ -62,20 +119,23 @@ function bind() {
   $('#tabs').addEventListener('click', (e) => {
     const t = e.target.closest('[data-tab]');
     if (!t) return;
-    state.tab = t.dataset.tab;
-    render();
+    state.tab = t.dataset.tab; render();
   });
-  const onPeriod = () => {
-    if ($('#from').value && $('#to').value && $('#from').value <= $('#to').value) {
-      state.from = $('#from').value; state.to = $('#to').value; render();
-    } else toast('Начало периода должно быть не позже конца');
-  };
-  $('#from').addEventListener('change', onPeriod);
-  $('#to').addEventListener('change', onPeriod);
-  $('#all-time').addEventListener('click', () => { setPeriodAll(); render(); });
+  $('#preset').addEventListener('change', () => onPeriodChange('preset'));
+  $('#from').addEventListener('change', () => onPeriodChange('dates'));
+  $('#to').addEventListener('change', () => onPeriodChange('dates'));
+  $('#cmp-mode').addEventListener('change', () => onPeriodChange('cmp'));
+  $('#cmp-from').addEventListener('change', () => onPeriodChange('cmp-dates'));
+  $('#cmp-to').addEventListener('change', () => onPeriodChange('cmp-dates'));
+  $('#dataset').addEventListener('change', async () => {
+    state.dataset = $('#dataset').value; localStorage.setItem(KEY_DATASET, state.dataset);
+    await loadDataset();
+  });
 
-  $('#app').addEventListener('click', onAppClick);
-  $('#app').addEventListener('submit', onAppSubmit);
+  const app = $('#app');
+  app.addEventListener('click', onAppClick);
+  app.addEventListener('submit', onAppSubmit);
+  app.addEventListener('change', onAppChange);
   $('#drill').addEventListener('click', (e) => { if (e.target.id === 'drill') e.target.close(); });
   document.addEventListener('keydown', (e) => {
     const el = e.target.closest?.('[data-drill][tabindex]');
@@ -83,7 +143,9 @@ function bind() {
   });
 }
 
-function onAppClick(e) {
+const ctx = () => ({ store, state });
+
+async function onAppClick(e) {
   const d = e.target.closest('[data-drill]');
   if (d) {
     const a = d.dataset;
@@ -93,11 +155,14 @@ function onAppClick(e) {
   const g = e.target.closest('[data-goto]');
   if (g) { e.preventDefault(); state.tab = g.dataset.goto; render(); window.scrollTo(0, 0); return; }
   const sc = e.target.closest('[data-sync]');
-  if (sc) return runSync(sc.dataset.sync);
+  if (sc) return runScenario(sc.dataset.sync);
+  const btn = e.target.closest('[data-act]');
+  if (btn) return act(btn);
   if (e.target.closest('#reset-db')) {
-    if (!confirm('Вернуть тестовые данные из задания? Введённые вручную операции будут удалены.')) return;
-    store = new Store(SQLMOD, store.sqlTexts); store.sqlTexts = store.sql; seed(store); persist();
-    state.lastScenario = null; state.syncResult = null; setPeriodAll(); render(); toast('Данные сброшены к тестовым');
+    if (!confirm('Вернуть исходный набор данных? Введённые вручную операции и ответы на отзывы будут удалены.')) return;
+    localStorage.removeItem(dbKey(state.dataset));
+    await loadDataset(); toast('Данные сброшены к исходным');
+    return;
   }
   if (e.target.closest('#dl-db')) {
     const url = URL.createObjectURL(new Blob([store.export()], { type: 'application/x-sqlite3' }));
@@ -106,10 +171,79 @@ function onAppClick(e) {
   }
 }
 
+async function act(btn) {
+  const v = btn.dataset;
+  switch (v.act) {
+    case 'chart-metric': state.chartMetric = v.v; render(); break;
+    case 'review-filter': state.reviewFilter = v.v; render(); break;
+    case 'sync-api': runApiSync(false); break;
+    case 'sync-api-repeat': runApiSync(true); break;
+    case 'key-clear': state.aiKey = ''; localStorage.removeItem(KEY_AI); render(); toast('Ключ удалён'); break;
+    case 'run-auto': {
+      const r = runAutoReplies(store, { from: state.from, to: state.to });
+      persist(); render();
+      toast(`Автоответов отправлено: ${r.auto}; черновиков на подтверждение: ${r.draft}; требуют человека: ${r.escalate}`);
+      break;
+    }
+    case 'review-send': {
+      const id = +v.id, ta = $(`#reply-${id}`);
+      if (!ta.value.trim()) { $(`#reply-err-${id}`).textContent = 'Ответ пустой'; break; }
+      store.setReviewAnswer(id, ta.value.trim(), ta.dataset.ai ? 'ai' : 'manual');
+      persist(); render(); toast('Ответ сохранён (на боевом сервере уходит в API площадки)');
+      break;
+    }
+    case 'review-ai': {
+      const id = +v.id, err = $(`#reply-err-${id}`), ta = $(`#reply-${id}`);
+      if (!state.aiKey) { err.textContent = 'Нужен ключ ИИ: вкладка «API».'; break; }
+      const review = store.listReviews({ from: '2000-01-01', to: '2999-12-31', limit: 100000 }).find((r) => r.id === id);
+      btn.disabled = true; btn.textContent = 'Пишу…'; err.textContent = '';
+      try { ta.value = await ai.draftReply({ key: state.aiKey, review }); ta.dataset.ai = '1'; }
+      catch (ex) { err.textContent = `Не удалось получить черновик: ${ex.message}`; }
+      btn.disabled = false; btn.textContent = 'Черновик от ИИ';
+      break;
+    }
+    case 'ai-prompt': sendChat(V.AI_PROMPTS[+v.i]); break;
+    case 'auto-review': {
+      const lines = autoReview(store, { from: state.from, to: state.to, cmp: state.cmpPeriod, asOf: state.asOf });
+      chat.log.push({ role: 'assistant', text: `${lines.map((l) => `- ${l}`).join('\n')}\n\n*Это автоматический разбор по правилам, без модели.*` });
+      renderChat(); break;
+    }
+    case 'chat-clear': chat.history = []; chat.log = []; renderChat(); break;
+    default: break;
+  }
+}
+
+function onAppChange(e) {
+  const t = e.target;
+  if (t.id === 'payback-product') { state.paybackProduct = t.value ? +t.value : null; render(); return; }
+  if (t.dataset.param) {
+    const p = +t.dataset.p;
+    const val = (k) => Number(document.querySelector(`[data-param="${k}"][data-p="${p}"]`).value);
+    try { store.setProductParams(p, { lead_days: val('lead_days'), safety_days: val('safety_days'), cover_days: val('cover_days') }); persist(); }
+    catch (ex) { toast(ex.message); }
+    render(); return;
+  }
+  if (t.dataset.rule || t.id === 'auto-enabled') {
+    const s = store.getSetting('auto_reply', DEFAULT_AUTO_REPLY);
+    if (t.id === 'auto-enabled') s.enabled = t.checked; else s.rules[t.dataset.rule] = t.value;
+    store.setSetting('auto_reply', s); persist(); render();
+  }
+}
+
 function onAppSubmit(e) {
   e.preventDefault();
   const f = e.target;
   const v = Object.fromEntries(new FormData(f));
+  if (f.id === 'f-key') {
+    if (!v.key?.trim()) return;
+    state.aiKey = v.key.trim(); localStorage.setItem(KEY_AI, state.aiKey); render(); toast('Ключ сохранён в этом браузере');
+    return;
+  }
+  if (f.id === 'f-chat') {
+    const q = v.q?.trim();
+    if (q) { f.reset(); sendChat(q); }
+    return;
+  }
   const err = f.querySelector('.err');
   err.textContent = '';
   const before = totals(store.report(state.from, state.to)).profit;
@@ -121,258 +255,106 @@ function onAppSubmit(e) {
       store.upsertSale({ source: 'manual', externalId: id, productId: +v.product, marketplaceId: +v.marketplace, date: v.date,
         qty: +v.qty, unitPrice: +v.price, fees: { commission: +v.commission || 0, logistics: +v.logistics || 0, ads: +v.ads || 0 } });
     } else if (f.id === 'f-return') {
-      store.upsertReturn({ source: 'manual', externalId: id, saleId: +v.sale, date: v.date, qty: +v.qty });
+      store.upsertReturn({ source: 'manual', externalId: id, saleId: +v.sale, date: v.date, qty: +v.qty, reason: v.reason });
     }
   } catch (ex) { err.textContent = ex.message; return; }
-  persist();
-  extendPeriodToData();
+  afterDataChange();
   const after = totals(store.report(state.from, state.to)).profit;
-  render();
   toast(`Пересчитано. Прибыль за период: ${money(before)} → ${money(after)}`);
 }
 
-function extendPeriodToData() {
+// После изменения данных: сохранить, обновить границы и (для «Весь период») период.
+function afterDataChange() {
+  persist();
   const b = store.dateBounds();
-  if (b.min < state.from) state.from = b.min;
-  if (b.max > state.to) state.to = b.max;
-  $('#from').value = state.from; $('#to').value = state.to;
+  state.min = b.min; state.asOf = b.max;
+  if (state.preset === 'custom') { if (b.max > state.to && state.to === state.asOf) state.to = b.max; }
+  applyPreset();
+  if (state.preset === 'custom') { if (b.min < state.from) state.from = b.min; if (b.max > state.to) state.to = b.max; }
+  fillControls();
+  render();
 }
 
-function runSync(scenario) {
+function runScenario(scenario) {
   const sc = scenario === 'repeat' ? (state.lastScenario ?? 'base') : scenario;
   const events = [...normalizeOzon(fetchOzon(sc)), ...normalizeWb(fetchWb(sc))];
   const before = totals(store.report('2000-01-01', '2999-12-31'));
   const res = ingest(store, events);
   const after = totals(store.report('2000-01-01', '2999-12-31'));
-  store.logSync({ at: new Date().toLocaleString('ru-RU'), source: 'ozon+wb', scenario: SCENARIOS[scenario], ...pick(res) });
+  store.logSync({ at: new Date().toLocaleString('ru-RU'), source: 'ozon+wb', scenario: SCENARIOS[scenario], ...counts(res) });
   if (scenario !== 'repeat') state.lastScenario = sc;
   state.syncResult = { ...res, scenario: SCENARIOS[scenario], before, after };
-  persist(); extendPeriodToData(); render();
+  afterDataChange();
 }
-const pick = ({ received, inserted, updated, unchanged, unmapped }) => ({ received, inserted, updated, unchanged, unmapped });
+function runApiSync(repeat) {
+  const to = repeat && state.lastWindow ? state.lastWindow.to : $('#sync-to').value;
+  if (!to) return;
+  const before = totals(store.report('2000-01-01', '2999-12-31'));
+  const t0 = performance.now();
+  const res = syncFromApi(store, repeat && state.lastWindow ? { to, fromOverride: state.lastWindow.from } : { to });
+  const after = totals(store.report('2000-01-01', '2999-12-31'));
+  state.lastWindow = { from: res.from, to: res.to };
+  state.syncResult = { ...res, scenario: `API ${day(res.from)} — ${day(res.to)} (${Math.round(performance.now() - t0)} мс)`, before, after };
+  afterDataChange();
+}
+const counts = ({ received, inserted, updated, unchanged, unmapped }) => ({ received, inserted, updated, unchanged, unmapped });
 
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { t.hidden = true; }, 5000);
+  toast.t = setTimeout(() => { t.hidden = true; }, 6000);
 }
 
 // ───────────── отрисовка ─────────────
 function render() {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
-  const views = { overview, breakdown, stock: stockView, ops, sync };
-  $('#app').innerHTML = views[state.tab]();
-}
-
-function periodRows() { return store.report(state.from, state.to); }
-function stockNow() {
-  const lots = store.stock(state.to);
-  return { lots, value: lots.reduce((a, r) => a + r.value, 0), qty: lots.reduce((a, r) => a + r.remaining, 0) };
-}
-
-function overview() {
-  const rows = periodRows();
-  const t = totals(rows);
-  const st = stockNow();
-  const sh = store.shortages();
-  const byProduct = group(rows, 'product', 'product_id');
-  const best = [...byProduct].sort((a, b) => b.profit - a.profit);
-  const topExp = [...group(rows, 'marketplace', 'marketplace_id')].sort((a, b) => b.expenses - a.expenses)[0];
-
-  const insights = [];
-  if (t.revenue) {
-    insights.push(`За период компания заработала <b class="${signCls(t.profit)}">${money(t.profit)}</b> при выручке ${money(t.revenue)} (маржа ${pct(t.margin)}).`);
-    if (best.length) insights.push(`Больше всего прибыли приносит <b>${esc(best[0].product)}</b>: ${money(best[0].profit)}${best.length > 1 ? `; меньше всего — ${esc(best.at(-1).product)}: ${money(best.at(-1).profit)}` : ''}.`);
-    const biggest = ['commission', 'logistics', 'ads'].map((k) => [k, t[k]]).sort((a, b) => b[1] - a[1])[0];
-    insights.push(`Самая крупная статья расходов — ${LABEL[biggest[0]].toLowerCase()} (${money(biggest[1])}, ${pct(biggest[1] / t.expenses)} расходов)${topExp ? `; дороже всего обходится ${esc(topExp.marketplace)}: ${money(topExp.expenses)}, ${pct(topExp.expenses / (topExp.revenue || 1))} его выручки` : ''}.`);
-  } else insights.push('За выбранный период продаж нет.');
-  insights.push(`В товарных остатках на ${day(state.to)} заморожено <b>${money(st.value)}</b> (${st.qty} шт.).`);
-
-  const k = (label, value, attrs, hint, cls = '') =>
-    `<button class="kpi" ${attrs}><div class="label">${label}</div><div class="value ${cls}">${value}</div><div class="hint">${hint}</div></button>`;
-
-  return `
-    ${sh.length ? `<div class="banner">⚠ Есть продажи без полного остатка на складе (${sh.length}): себестоимость по ним посчитана не полностью, поэтому прибыль завышена. <a href="#" data-goto="stock">Показать</a></div>` : ''}
-    <div class="insights"><h3>Главное за период ${day(state.from)} — ${day(state.to)}</h3><ul>${insights.map((i) => `<li>${i}</li>`).join('')}</ul></div>
-    <div class="grid kpis">
-      ${k('Выручка', money(t.revenue), 'data-drill="revenue" data-title="Выручка"', 'за вычетом возвратов')}
-      ${k('Себестоимость', money(t.cogs), 'data-drill="cogs" data-title="Себестоимость по FIFO"', 'списано по партиям')}
-      ${k('Расходы площадок', money(t.expenses), 'data-drill="expenses" data-title="Расходы площадок"', 'комиссия, логистика, реклама')}
-      ${k('Прибыль', money(t.profit), 'data-drill="profit" data-title="Прибыль"', 'выручка − себестоимость − расходы', signCls(t.profit))}
-      ${k('Маржинальность', pct(t.margin), 'data-goto="breakdown"', 'прибыль / выручка')}
-      ${k('Деньги в остатках', money(st.value), 'data-goto="stock"', `${st.qty} шт. по закупочной цене`)}
-    </div>
-    <div class="grid two">
-      <section class="card"><h2>Какие товары приносят прибыль</h2>${profitBars(best)}</section>
-      <section class="card"><h2>Где самые высокие расходы</h2>${expenseBars(rows)}</section>
-    </div>
-    <section class="card"><h2>Товары по площадкам</h2>${breakdownTable(rows, t)}
-      <p class="muted">Нажмите на сумму — откроется список операций, из которых она сложилась.</p></section>`;
-}
-
-function group(rows, nameKey, idKey) {
-  const m = new Map();
-  for (const r of rows) {
-    const g = m.get(r[idKey]) ?? { [nameKey]: r[nameKey], id: r[idKey], revenue: 0, cogs: 0, commission: 0, logistics: 0, ads: 0, units: 0 };
-    for (const key of ['revenue', 'cogs', 'commission', 'logistics', 'ads', 'units']) g[key] += r[key];
-    m.set(r[idKey], g);
+  const views = { overview: V.overview, breakdown: V.breakdown, stock: V.stock, payback: V.payback, returns: V.returns, reviews: V.reviews, ai: V.ai, ops: V.ops, api: V.api };
+  try {
+    $('#app').innerHTML = views[state.tab](ctx());
+  } catch (e) {
+    console.error(e);
+    $('#app').innerHTML = `<p class="pad neg">Ошибка отрисовки: ${esc(e.message)}</p>`;
   }
-  return [...m.values()].map((g) => ({ ...g, expenses: g.commission + g.logistics + g.ads, profit: g.revenue - g.cogs - g.commission - g.logistics - g.ads }));
+  if (state.tab === 'ai') renderChat();
 }
 
-function profitBars(items) {
-  if (!items.length) return '<p class="muted">Нет данных.</p>';
-  const max = Math.max(...items.map((i) => Math.abs(i.profit)), 1);
-  return `<div class="bars">${items.map((i) => `
-    <div class="bar-row">
-      <span class="name" title="${esc(i.product)}">${esc(i.product)}</span>
-      <div class="bar-track"><div class="bar-seg ${i.profit >= 0 ? 'pos' : 'neg'}" style="width:${(Math.abs(i.profit) / max) * 100}%"></div></div>
-      <span class="bar-val ${signCls(i.profit)}" data-drill="profit" data-p="${i.id}" data-title="Прибыль: ${esc(i.product)}" tabindex="0" role="button" style="cursor:pointer">${money(i.profit)}</span>
-    </div>`).join('')}</div>`;
+// ───────────── ИИ-диалог ─────────────
+function renderChat() {
+  const el = $('#chat-log');
+  if (!el) return;
+  const items = chat.log.map((m) => m.role === 'user'
+    ? `<div class="msg user">${esc(m.text)}</div>`
+    : `<div class="msg bot">${md(m.text)}${m.calls?.length ? `<details class="calls"><summary>Запросы к данным (${m.calls.length})</summary>${m.calls.map((c) =>
+      `<div class="call"><b>${esc(c.name)}</b>${c.input?.query ? `<pre class="sql">${esc(c.input.query)}</pre>` : `<code>${esc(JSON.stringify(c.input))}</code>`}${c.error ? `<div class="err">${esc(c.error)}</div>` : ''}</div>`).join('')}</details>` : ''}</div>`);
+  if (chat.busy) items.push(`<div class="msg bot muted">Думаю… ${chat.pending?.length ? `(запросов к данным: ${chat.pending.length})` : ''}</div>`);
+  el.innerHTML = items.join('') || '<p class="muted">Выберите готовый вопрос или напишите свой.</p>';
+  el.scrollTop = el.scrollHeight;
+  const send = $('#chat-send');
+  if (send) send.disabled = chat.busy;
 }
 
-function expenseBars(rows) {
-  const groups = [...group(rows, 'marketplace', 'marketplace_id')].sort((a, b) => b.expenses - a.expenses);
-  if (!groups.length || groups.every((g) => !g.expenses)) return '<p class="muted">Расходов за период нет.</p>';
-  const max = Math.max(...groups.map((g) => g.expenses), 1);
-  return `<div class="bars">${groups.map((g) => `
-    <div class="bar-row">
-      <span class="name">${esc(g.marketplace)}</span>
-      <div class="bar-track" title="Комиссия ${money(g.commission)}, логистика ${money(g.logistics)}, реклама ${money(g.ads)}" style="width:${(g.expenses / max) * 100}%">
-        ${['commission', 'logistics', 'ads'].map((c) => `<div class="bar-seg c-${c}" style="width:${g.expenses ? (g[c] / g.expenses) * 100 : 0}%"></div>`).join('')}
-      </div>
-      <span class="bar-val" data-drill="expenses" data-m="${g.id}" data-title="Расходы: ${esc(g.marketplace)}" tabindex="0" role="button" style="cursor:pointer">${money(g.expenses)}</span>
-    </div>`).join('')}</div>
-    <div class="legend">${['commission', 'logistics', 'ads'].map((c) => `<span><i class="dot c-${c}"></i>${LABEL[c]}</span>`).join('')}</div>
-    <p class="muted" style="margin:10px 0 0">Доля расходов в выручке: ${groups.map((g) => `${esc(g.marketplace)} — ${pct(g.revenue ? g.expenses / g.revenue : null)}`).join(', ')}.</p>`;
-}
-
-function cell(metric, r, value, title) {
-  return `<td class="click" data-drill="${metric}" data-p="${r.product_id}" data-m="${r.marketplace_id}" data-title="${esc(title)}" tabindex="0" role="button">${money(value)}</td>`;
-}
-function breakdownTable(rows, t) {
-  if (!rows.length) return '<p class="muted">За период операций нет.</p>';
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>Товар</th><th>Площадка</th><th>Шт.</th><th>Выручка</th><th>Себестоимость</th><th>Комиссия</th><th>Логистика</th><th>Реклама</th><th>Прибыль</th><th>Маржа</th></tr></thead>
-    <tbody>${rows.map((r) => { const ti = `${r.product} · ${r.marketplace}`; return `<tr>
-      <td>${esc(r.product)}</td><td class="l">${esc(r.marketplace)}</td><td>${r.units}</td>
-      ${cell('revenue', r, r.revenue, `Выручка: ${ti}`)}${cell('cogs', r, r.cogs, `Себестоимость: ${ti}`)}
-      ${cell('commission', r, r.commission, `Комиссия: ${ti}`)}${cell('logistics', r, r.logistics, `Логистика: ${ti}`)}${cell('ads', r, r.ads, `Реклама: ${ti}`)}
-      ${cell('profit', r, r.profit, `Прибыль: ${ti}`).replace('class="click"', `class="click ${signCls(r.profit)}"`)}<td>${pct(r.margin)}</td></tr>`; }).join('')}</tbody>
-    <tfoot><tr><td>Итого</td><td></td><td>${t.units}</td><td>${money(t.revenue)}</td><td>${money(t.cogs)}</td><td>${money(t.commission)}</td><td>${money(t.logistics)}</td><td>${money(t.ads)}</td><td class="${signCls(t.profit)}">${money(t.profit)}</td><td>${pct(t.margin)}</td></tr></tfoot>
-  </table></div>`;
-}
-
-function breakdown() {
-  const rows = periodRows();
-  const t = totals(rows);
-  const byP = group(rows, 'product', 'product_id');
-  const byM = group(rows, 'marketplace', 'marketplace_id');
-  const mini = (items, key) => `<div class="table-wrap"><table><thead><tr><th>${key === 'product' ? 'Товар' : 'Площадка'}</th><th>Выручка</th><th>Себестоимость</th><th>Расходы</th><th>Прибыль</th><th>Маржа</th></tr></thead><tbody>
-    ${items.map((g) => `<tr><td>${esc(g[key])}</td><td>${money(g.revenue)}</td><td>${money(g.cogs)}</td><td>${money(g.expenses)}</td><td class="${signCls(g.profit)}">${money(g.profit)}</td><td>${pct(g.revenue ? g.profit / g.revenue : null)}</td></tr>`).join('')}</tbody></table></div>`;
-  return `<div class="grid two"><section class="card"><h2>По товарам</h2>${mini(byP, 'product')}</section>
-    <section class="card"><h2>По площадкам</h2>${mini(byM, 'marketplace')}</section></div>
-    <section class="card"><h2>Товар × площадка</h2>${breakdownTable(rows, t)}</section>
-    <section class="card" style="margin-top:14px"><h2>SQL отчёта</h2><p class="muted">Файл <code>docs/sql/report.sql</code>; параметры <code>:from</code>, <code>:to</code>.</p><pre class="sql">${esc(store.sql.report)}</pre></section>`;
-}
-
-function stockView() {
-  const st = stockNow();
-  const sh = store.shortages();
-  const byProduct = new Map();
-  for (const l of st.lots) {
-    const p = byProduct.get(l.product_id) ?? { name: l.product, qty: 0, value: 0 };
-    p.qty += l.remaining; p.value += l.value; byProduct.set(l.product_id, p);
+async function sendChat(text) {
+  if (chat.busy) return;
+  chat.log.push({ role: 'user', text });
+  if (!state.aiKey) {
+    const lines = autoReview(store, { from: state.from, to: state.to, cmp: state.cmpPeriod, asOf: state.asOf });
+    chat.log.push({ role: 'assistant', text: `Ключ ИИ не задан (вкладка «API»), поэтому отвечаю по правилам, без модели. Вот что видно в данных:\n\n${lines.map((l) => `- ${l}`).join('\n')}` });
+    renderChat(); return;
   }
-  return `
-    ${sh.length ? `<div class="banner">⚠ Продажи без полного остатка: ${sh.map((s) => `${day(s.date)} ${esc(s.product)} (${esc(s.marketplace)}), не хватило ${s.missing} из ${s.qty} шт.`).join('; ')}. Себестоимость этих продаж посчитана только по имевшемуся товару.</div>` : ''}
-    <div class="grid two">
-      <section class="card"><h2>Остатки на ${day(state.to)}</h2><div class="table-wrap"><table>
-        <thead><tr><th>Товар</th><th>Остаток, шт.</th><th>Стоимость</th></tr></thead>
-        <tbody>${[...byProduct.values()].map((p) => `<tr><td>${esc(p.name)}</td><td>${p.qty}</td><td>${money(p.value)}</td></tr>`).join('')}</tbody>
-        <tfoot><tr><td>Итого</td><td>${st.qty}</td><td>${money(st.value)}</td></tr></tfoot></table></div>
-        <p class="muted">Деньги в остатках = Σ (остаток партии × цена закупки этой партии).</p></section>
-      <section class="card"><h2>Партии FIFO</h2><div class="table-wrap"><table>
-        <thead><tr><th>Товар</th><th>Поступление</th><th>Цена</th><th>Пришло</th><th>Осталось</th><th>Стоимость</th></tr></thead>
-        <tbody>${st.lots.map((l) => `<tr class="${l.remaining === 0 ? 'sub' : ''}"><td>${esc(l.product)}</td><td>${day(l.lot_date)}</td><td>${money(l.unit_cost)}</td><td>${l.received}</td><td>${l.remaining}</td><td>${money(l.value)}</td></tr>`).join('')}</tbody></table></div>
-        <p class="muted">Серые строки — партии, полностью проданные к выбранной дате.</p></section>
-    </div>
-    <section class="card" style="margin-top:14px"><h2>SQL остатков</h2><pre class="sql">${esc(store.sql.stock)}</pre></section>`;
-}
-
-function options(items, label = (x) => x.name) { return items.map((x) => `<option value="${x.id}">${esc(label(x))}</option>`).join(''); }
-function ops() {
-  const prods = store.products();
-  const mps = store.marketplaces();
-  const today = state.to;
-  const sales = store.listSales();
-  return `
-    <p class="muted">Любая добавленная операция сразу пересчитывает FIFO по товару, остатки и прибыль. Можно вводить и задним числом.</p>
-    <div class="grid forms">
-      <section class="card"><h2>Новое поступление</h2><form class="f" id="f-purchase">
-        <label>Товар<select name="product">${options(prods)}</select></label>
-        <div class="row"><label>Дата<input type="date" name="date" value="${today}" required></label>
-          <label>Кол-во<input type="number" name="qty" min="1" step="1" value="1" required></label>
-          <label>Цена закупки, ₽<input type="number" name="price" min="0" step="0.01" value="700" required></label></div>
-        <div class="err"></div><button>Добавить поступление</button></form></section>
-      <section class="card"><h2>Новая продажа</h2><form class="f" id="f-sale">
-        <div class="row" style="grid-template-columns:1fr 1fr"><label>Площадка<select name="marketplace">${options(mps)}</select></label>
-          <label>Товар<select name="product">${options(prods)}</select></label></div>
-        <div class="row"><label>Дата<input type="date" name="date" value="${today}" required></label>
-          <label>Кол-во<input type="number" name="qty" min="1" step="1" value="1" required></label>
-          <label>Цена за ед., ₽<input type="number" name="price" min="0" step="0.01" value="1500" required></label></div>
-        <div class="row"><label>Комиссия, ₽<input type="number" name="commission" min="0" step="0.01" value="0"></label>
-          <label>Логистика, ₽<input type="number" name="logistics" min="0" step="0.01" value="0"></label>
-          <label>Реклама, ₽<input type="number" name="ads" min="0" step="0.01" value="0"></label></div>
-        <div class="err"></div><button>Добавить продажу</button></form></section>
-      <section class="card"><h2>Возврат от покупателя</h2><form class="f" id="f-return">
-        <label>Продажа<select name="sale">${options(sales, (s) => `${day(s.date)} · ${s.marketplace} · ${s.product} · ${s.qty} шт.`)}</select></label>
-        <div class="row" style="grid-template-columns:1fr 1fr"><label>Дата<input type="date" name="date" value="${today}" required></label>
-          <label>Кол-во<input type="number" name="qty" min="1" step="1" value="1" required></label></div>
-        <div class="err"></div><button>Оформить возврат</button></form></section>
-    </div>
-    <div class="grid two" style="margin-top:14px">
-      <section class="card"><h2>Поступления</h2>${table(['Дата', 'Товар', 'Шт.', 'Цена', 'Источник'],
-        store.listPurchases().map((p) => [day(p.date), p.product, p.qty, money(p.unit_cost), `${p.source}`]))}</section>
-      <section class="card"><h2>Продажи</h2>${table(['Дата', 'Площадка', 'Товар', 'Шт.', 'Цена', 'Возвр.', 'Расходы'],
-        sales.map((s) => [day(s.date), s.marketplace, s.product, s.qty, money(s.unit_price), s.returned || '', money(s.expenses)]))}</section>
-    </div>
-    ${store.listReturns().length ? `<section class="card" style="margin-top:14px"><h2>Возвраты</h2>${table(['Дата', 'Площадка', 'Товар', 'Шт.'], store.listReturns().map((r) => [day(r.date), r.marketplace, r.product, r.qty]))}</section>` : ''}`;
-}
-
-function table(head, rows) {
-  if (!rows.length) return '<p class="muted">Пока пусто.</p>';
-  return `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-}
-
-function sync() {
-  const r = state.syncResult;
-  const listings = store.all(`SELECT p.name AS product, m.name AS marketplace, l.external_id FROM listings l
-    JOIN products p ON p.id = l.product_id JOIN marketplaces m ON m.id = l.marketplace_id ORDER BY p.name, m.name`);
-  return `
-    <p class="muted">Имитация API Ozon и Wildberries: ответы площадок приводятся к единым событиям и записываются по ключу «источник + номер операции».
-    Повторная доставка той же операции ничего не дублирует, изменённая задним числом — обновляет запись и пересчитывает FIFO товара.</p>
-    <div class="actions">
-      <button data-sync="new">Загрузить новые заказы</button>
-      <button data-sync="repeat" class="ghost">Повторить загрузку (те же данные)</button>
-      <button data-sync="backdated" class="ghost">Правка задним числом + возврат</button>
-      <button id="dl-db" class="ghost">Скачать SQLite</button>
-      <button id="reset-db" class="danger">Сбросить к тестовым данным</button>
-    </div>
-    ${r ? `<div class="card" style="margin-bottom:14px"><h2>Результат: ${esc(r.scenario)}</h2>
-      <p>Получено <b>${r.received}</b> операций: новых <b>${r.inserted}</b>, обновлено <b>${r.updated}</b>, без изменений <b>${r.unchanged}</b>,
-      не сопоставлено с товаром <b>${r.unmapped}</b>${r.errors.length ? `, ошибок <b class="neg">${r.errors.length}</b>` : ''}.
-      Полнота: ${r.inserted + r.updated + r.unchanged + r.unmapped + r.errors.length === r.received ? '<b class="pos">все операции учтены</b>' : '<b class="neg">есть расхождение</b>'}.</p>
-      <p>Прибыль за всё время: ${money(r.before.profit)} → <b>${money(r.after.profit)}</b>; выручка: ${money(r.before.revenue)} → <b>${money(r.after.revenue)}</b>.</p>
-      ${r.errors.length ? `<ul>${r.errors.map((e) => `<li class="neg">${esc(e)}</li>`).join('')}</ul>` : ''}</div>` : ''}
-    <div class="grid two">
-      <section class="card"><h2>Журнал загрузок</h2>${table(['Время', 'Сценарий', 'Получено', 'Новых', 'Обновл.', 'Без изм.', 'Не сопост.'],
-        store.syncLog().map((l) => [l.at, l.scenario, l.received, l.inserted, l.updated, l.unchanged, l.unmapped]))}</section>
-      <section class="card"><h2>Идентификаторы товаров на площадках</h2>${table(['Товар', 'Площадка', 'ID на площадке'],
-        listings.map((l) => [l.product, l.marketplace, l.external_id]))}</section>
-    </div>`;
+  chat.busy = true; chat.pending = [];
+  renderChat();
+  try {
+    const system = ai.systemPrompt({ schemaSql: sqlTexts.schema, asOf: state.asOf, period: [state.from, state.to], compare: state.cmpPeriod, dataset: state.dataset });
+    const out = await ai.chat({ key: state.aiKey, store, asOf: state.asOf, system, history: chat.history, userText: text,
+      onStep: (c) => { chat.pending.push(c); renderChat(); } });
+    chat.history = out.messages;
+    chat.log.push({ role: 'assistant', text: out.text, calls: out.calls });
+  } catch (e) {
+    chat.log.push({ role: 'assistant', text: `Не удалось получить ответ: ${e.message}. Проверьте ключ и доступ к api.anthropic.com. Пока доступен «Авторазбор (без ИИ)».` });
+  }
+  chat.busy = false; chat.pending = null;
+  renderChat();
 }
 
 // ───────────── детализация ─────────────
@@ -380,15 +362,16 @@ function openDrill({ metric, productId, marketplaceId, title }) {
   const rows = store.drill({ metric, from: state.from, to: state.to, productId, marketplaceId });
   const sign = (r) => (metric === 'profit' && r.metric !== 'revenue' ? -1 : 1);
   const total = rows.reduce((a, r) => a + sign(r) * r.amount, 0);
+  const shown = rows.slice(0, 400);
   const basis = (r) => {
     if (r.metric === 'revenue') return r.qty >= 0 ? `Продажа ${r.sale_ref}: ${r.sale_qty} × ${money(r.unit_price)}` : `Возврат по продаже ${r.sale_ref}: ${-r.qty} × ${money(r.unit_price)}`;
     if (r.metric === 'cogs') return `${r.qty >= 0 ? 'Списание' : 'Возврат на склад'} партии от ${day(r.lot_date)} (${money(r.lot_cost)}), продажа ${r.sale_ref}`;
-    return `${LABEL[r.metric]}, продажа ${r.sale_ref}`;
+    return `${V.LABEL[r.metric]}, продажа ${r.sale_ref}`;
   };
-  $('#drill-title').textContent = title || LABEL[metric];
-  $('#drill-sub').textContent = `Период ${day(state.from)} — ${day(state.to)}${metric === 'profit' ? '. Выручка со знаком «+», себестоимость и расходы со знаком «−».' : ''}`;
+  $('#drill-title').textContent = title || V.LABEL[metric];
+  $('#drill-sub').textContent = `Период ${day(state.from)} — ${day(state.to)}${metric === 'profit' ? '. Выручка со знаком «+», себестоимость и расходы со знаком «−».' : ''}${rows.length > shown.length ? `. Показаны первые ${shown.length} из ${rows.length} строк, итог посчитан по всем.` : ''}`;
   $('#drill-body').innerHTML = rows.length ? `<table><thead><tr><th>Дата</th><th class="l">Площадка</th><th class="l">Товар</th><th class="l">Основание</th><th>Кол-во</th><th>Сумма</th></tr></thead>
-    <tbody>${rows.map((r) => `<tr><td>${day(r.date)}</td><td class="l">${esc(r.marketplace)}</td><td class="l">${esc(r.product)}</td><td class="l">${esc(basis(r))}</td>
+    <tbody>${shown.map((r) => `<tr><td>${day(r.date)}</td><td class="l">${esc(r.marketplace)}</td><td class="l">${esc(r.product)}</td><td class="l">${esc(basis(r))}</td>
       <td>${r.qty ?? ''}</td><td class="${sign(r) * r.amount < 0 ? 'neg' : ''}">${money(sign(r) * r.amount)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td colspan="5">Итого</td><td>${money(total)}</td></tr></tfoot></table>` : '<p class="muted">Операций нет.</p>';
   $('#drill').showModal();

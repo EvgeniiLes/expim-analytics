@@ -65,9 +65,23 @@ export function normalizeWb(resp) {
   }));
   for (const r of resp.returns) {
     events.push({ kind: 'return', source: 'wb', externalId: r.returnId, saleSource: 'wb', saleExternalId: r.srid,
-      date: r.date, qty: r.quantity });
+      date: r.date, qty: r.quantity, reason: r.reason ?? null });
   }
   return events;
+}
+
+// Возвраты Ozon приходят отдельным методом и ссылаются на отправление.
+export function normalizeOzonReturns(resp) {
+  return resp.returns.map((r) => ({ kind: 'return', source: 'ozon', externalId: r.return_id, saleSource: 'ozon',
+    saleExternalId: `${r.posting_number}#0`, date: r.returned_at, qty: r.quantity, reason: r.reason ?? null }));
+}
+export function normalizeOzonReviews(resp) {
+  return resp.reviews.map((r) => ({ kind: 'review', source: 'ozon', externalId: r.id, marketplace: 'ozon',
+    listingId: r.offer_id, date: r.published_at, rating: r.rating, text: r.text }));
+}
+export function normalizeWbReviews(resp) {
+  return resp.feedbacks.map((r) => ({ kind: 'review', source: 'wb', externalId: r.id, marketplace: 'wb',
+    listingId: r.nmId, date: r.createdDate, rating: r.productValuation, text: r.text }));
 }
 
 export const SCENARIOS = {

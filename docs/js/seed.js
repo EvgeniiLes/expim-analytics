@@ -1,8 +1,20 @@
-// Тестовые данные из задания. Продажи и расходы приходят через те же адаптеры,
+﻿// Тестовые данные из задания. Продажи и расходы приходят через те же адаптеры,
 // что и обычная загрузка, поэтому дальнейшие "синхронизации" обновляют именно эти записи.
 import { ingest } from './ingest.js';
 import { fetchOzon, fetchWb, normalizeOzon, normalizeWb } from './adapters.js';
+import { loadCatalog, syncFromApi } from './sync.js';
+import { DEFAULT_AUTO_REPLY } from './reviews.js';
 
+export const YEAR_SEED_TO = '2026-12-10';
+
+// Демо на год: справочник + загрузка из имитации API по 10.12; остальное (до 17.12) подтягивается кнопкой на вкладке «API».
+export function seedYear(store) {
+  loadCatalog(store);
+  syncFromApi(store, { to: YEAR_SEED_TO });
+  store.setSetting('auto_reply', DEFAULT_AUTO_REPLY);
+}
+
+// Данные из тестового задания (3 поступления, 3 продажи) - для проверки на контрольных цифрах.
 export function seed(store) {
   const ozon = store.ensureMarketplace('ozon', 'Ozon');
   const wb = store.ensureMarketplace('wb', 'WB');
