@@ -247,6 +247,32 @@ export function breakdown(ctx) {
 }
 
 // ───────────── Товары ─────────────
+const TYPE_RU = { ads: 'Реклама', logistics: 'Логистика' };
+function allocCard(store, state, crows) {
+  if (!crows.length) return '';
+  const names = new Map(crows.map((r) => [r.product_id, r.name]));
+  const list = store.allocations().filter((a) => !store.mpScope || !a.cabinetId || a.cabinetId === store.mpScope);
+  const rows = list.map((a) => {
+    const n = store.allocShares(a).length;
+    const who = a.productIds.map((id) => names.get(id) ?? '?');
+    return [chip(TYPE_RU[a.type], a.type === 'ads' ? 'warn' : ''), esc(who.slice(0, 3).join(', ') + (who.length > 3 ? ` и ещё ${who.length - 3}` : '')), `${day(a.from)} — ${day(a.to)}`,
+      money(a.amount), a.basis === 'units' ? 'по штукам' : 'по выручке', n ? `${n}` : '<span class="neg">нет продаж</span>', `<button class="ghost" data-act="alloc-del" data-id="${a.id}">Удалить</button>`];
+  });
+  return `<section class="card" style="margin-bottom:14px"><h2>Реклама и логистика: распределить на продажи</h2>
+    <p class="muted" style="margin:0 0 8px">Выберите товары, период и сумму из рекламного кабинета или отчёта площадки: сумма разложится на продажи этих товаров за период пропорционально выручке или штукам и попадёт в расходы и прибыль. Новые продажи в периоде подхватываются сами. Автоматическая подгрузка рекламы и логистики по API пока не подключена.</p>
+    <form class="f" id="f-alloc"><div class="row">
+      <label>Что распределяем<select name="type"><option value="ads">Реклама</option><option value="logistics">Логистика</option></select></label>
+      <label>Период с<input type="date" name="from" value="${state.from}" required></label>
+      <label>по<input type="date" name="to" value="${state.to}" required></label>
+      <label>Сумма, ₽<input type="number" name="amount" min="0.01" step="0.01" placeholder="например 12500"></label>
+      <label>Делить<select name="basis"><option value="revenue">по выручке</option><option value="units">по штукам</option></select></label>
+    </div>
+    <label style="display:block;margin-top:8px">Товары (Ctrl или Shift — несколько)<select name="products" multiple size="6" style="width:100%">${crows.map((r) => `<option value="${r.product_id}">${esc(r.name)} · ${esc(r.sku)}${r.sold ? '' : ' (нет продаж)'}</option>`).join('')}</select></label>
+    <div class="actions" style="margin-top:8px"><button>Распределить на продажи</button>
+      <label class="filebtn ghost-btn">Или файл: артикул; сумма<input type="file" accept=".csv,.txt" data-allocfile hidden></label></div></form>
+    ${rows.length ? table(['Тип', 'Товары', 'Период', 'Сумма', 'База', 'Продаж', ''], rows) : ''}</section>`;
+}
+
 export function products(ctx) {
   const { store, state } = ctx;
   const mapBy = (rows) => { const m = new Map(); for (const r of rows) m.set(`${r.product_id}:${r.marketplace_id}`, r); return m; };
@@ -299,7 +325,7 @@ export function products(ctx) {
       <tbody>${costTable.join('')}</tbody></table></div>
     <p class="muted" style="margin:8px 0 0">Файл: колонки <code>артикул; закупка; логистика; прочее</code> (или <code>артикул; себестоимость</code>). Артикул — артикул продавца, ID на площадке или название. Разделитель — точка с запятой, запятая или табуляция.</p></section>` : '';
   return `
-    ${costCard}
+    ${costCard}${allocCard(store, state, crows)}
     <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
       <p class="muted" style="margin:4px 0 0">Список товаров из учёта с ценами и комиссиями площадок. «Комиссия по тарифу» приходит из API каталога, «факт» считается по реальным расходам за 90 дней: расхождение показывает, что площадка берёт не то, что заявлено.</p></div>
       <div class="actions"><button data-act="sync-catalog">${store.mpScope && store.mpScope !== 1 ? 'Подтянуть товары из API кабинета' : 'Подтянуть каталог и тарифы из API'}</button></div></div>

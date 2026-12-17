@@ -207,6 +207,54 @@ export class Store {
     return this.one(`SELECT MIN(d) AS min, MAX(d) AS max FROM (
         SELECT date AS d FROM purchase_lots UNION ALL SELECT date FROM sales UNION ALL SELECT date FROM returns)`);
   }
+  // ── Реклама и логистика, распределённые на продажи ──
+  // Правило: сумма за период по выбранным товарам делится между их продажами пропорционально выручке или штукам.
+  allocations() { return this.getSetting('allocations', []); }
+  saveAllocations(list) { this.setSetting('allocations', list); return this.applyAllocations(); }
+  allocShares(a) {
+    const ids = a.productIds ?? [];
+    if (!ids.length) return [];
+    const marks = ids.map((_, i) => `:p${i}`).join(',');
+    const params = { from: a.from, to: a.to, c: a.cabinetId ?? null };
+    ids.forEach((x, i) => (params[`p${i}`] = x));
+    const sales = this.all(`SELECT s.id, s.qty, s.unit_price * s.qty AS rev FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id
+        WHERE s.date BETWEEN :from AND :to AND s.product_id IN (${marks}) AND (:c IS NULL OR m.cabinet_id = :c) ORDER BY s.id`, params);
+    const w = (s) => (a.basis === 'units' ? s.qty : s.rev);
+    const sum = sales.reduce((t, s) => t + w(s), 0);
+    if (!sales.length || !sum) return [];
+    let left = Math.round(a.amount * 100);
+    return sales.map((s, i) => {
+      const cents = i === sales.length - 1 ? left : Math.round((a.amount * w(s) / sum) * 100);
+      left -= cents;
+      return { id: s.id, amount: cents / 100 };
+    });
+  }
+  applyAllocations() {
+    const list = this.allocations();
+    const target = { ads: new Map(), logistics: new Map() };
+    for (const a of list) for (const s of this.allocShares(a)) target[a.type].set(s.id, (target[a.type].get(s.id) ?? 0) + s.amount);
+    // Итог по продаже = то, что было до распределения («база», например данные площадки) + распределённая сумма.
+    // База запоминается, поэтому удаление распределения возвращает прежнее значение, а повторный запуск не копит суммы.
+    const applied = this.getSetting('alloc_applied', {});
+    const next = {};
+    const set = (id, type, amount) => this.run(`INSERT INTO expenses(sale_id, type, amount) VALUES (:s, :t, :a)
+        ON CONFLICT(sale_id, type) DO UPDATE SET amount = excluded.amount`, { s: id, t: type, a: Math.max(0, Math.round(amount * 100) / 100) });
+    for (const type of ['ads', 'logistics']) {
+      for (const [id, amount] of target[type]) {
+        const key = `${type}:${id}`;
+        const base = applied[key] ?? this.feesOf(id)[type];
+        next[key] = base;
+        set(id, type, base + amount);
+      }
+    }
+    for (const [key, base] of Object.entries(applied)) {
+      if (key in next) continue;
+      const [type, id] = key.split(':');
+      if (this.one('SELECT 1 AS x FROM sales WHERE id = :i', { i: +id })) set(+id, type, base);
+    }
+    this.setSetting('alloc_applied', next);
+    return { ads: target.ads.size, logistics: target.logistics.size };
+  }
   // Товары выбранного кабинета для таблицы себестоимости: сколько продано, есть ли настоящие закупки, какая стартовая цена.
   costRows() {
     return this.all(`SELECT p.id AS product_id, p.name, p.sku,

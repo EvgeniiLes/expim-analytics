@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.16';
+const BUILD = '2026-12-17.17';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -265,6 +265,7 @@ async function act(btn) {
     case 'conn-run': await connRun(v.id, v.what); break;
     case 'conn-sync': await syncConnection(v.id, { force: true }); break;
     case 'diag': state.diag = diagnostics(); try { await navigator.clipboard.writeText(state.diag); toast('Диагностика скопирована, её можно вставить в чат'); } catch { toast('Диагностика показана на странице'); } render(); break;
+    case 'alloc-del': store.saveAllocations(store.allocations().filter((a) => a.id !== v.id)); afterDataChange(); toast('Распределение удалено'); break;
     case 'cost-template': {
       const rows = store.costRows().map((r) => { const s = store.getSetting(`cost:${r.product_id}`, null) ?? {}; return `${r.sku};${s.purchase ?? r.start_cost ?? ''};${s.logistics ?? ''};${s.other ?? ''}`; });
       const blob = new Blob(['\uFEFFартикул;закупка;логистика;прочее\n' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
@@ -340,6 +341,20 @@ function onAppSubmit(e) {
     state.conns.push({ id: `c${Date.now()}`, cabinet: store.cabinets().find((x) => x.id === +v.cabinetId)?.name, cabinetId: +v.cabinetId, marketplace: v.marketplace, token, clientId: clientId || null, addedAt: new Date().toISOString().slice(0, 10), check: null });
     saveConns(); render();
     syncConnection(state.conns[state.conns.length - 1].id);
+    return;
+  }
+  if (f.id === 'f-alloc') {
+    const ids = new FormData(f).getAll('products').map(Number);
+    const amount = Number(String(v.amount ?? '').replace(',', '.'));
+    if (!ids.length) { toast('Выберите хотя бы один товар (Ctrl или Shift для нескольких)'); return; }
+    if (!(amount > 0)) { toast('Введите сумму больше нуля'); return; }
+    if (!v.from || !v.to || v.from > v.to) { toast('Проверьте период'); return; }
+    const a = { id: `a${Date.now()}`, type: v.type, productIds: ids, from: v.from, to: v.to, amount, basis: v.basis, cabinetId: store.mpScope ?? null, note: (v.note ?? '').trim() };
+    const n = store.allocShares(a).length;
+    if (!n) { toast('В этом периоде у выбранных товаров нет продаж: распределять не на что'); return; }
+    store.saveAllocations([...store.allocations(), a]);
+    afterDataChange();
+    toast(`Распределено ${money(amount)} на ${n} продаж, показатели пересчитаны`);
     return;
   }
   if (f.dataset.cost) {
@@ -462,6 +477,35 @@ function applyCostFile(text) {
   return { ok, miss };
 }
 async function onWbFile(e) {
+  const af = e.target.closest?.('input[data-allocfile]');
+  if (af?.files?.[0]) {
+    try {
+      const form = $('#f-alloc'); const fd = new FormData(form);
+      const type = fd.get('type'), from = fd.get('from'), to = fd.get('to'), basis = fd.get('basis');
+      if (!from || !to || from > to) throw new Error('сначала укажите период в форме выше');
+      const text = (await af.files[0].text()).replace(/^\uFEFF/, '');
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      const sep = [';', '\t', ','].reduce((a, b) => (lines[0].split(b).length > lines[0].split(a).length ? b : a));
+      const head = lines[0].split(sep).map((h) => h.trim().toLowerCase());
+      const ik = head.findIndex((h) => /артикул|sku|код|nm|id|назван|товар/.test(h)), ia = head.findIndex((h) => /сумма|расход|затрат|реклам|логист|итог/.test(h));
+      if (ik < 0 || ia < 0) throw new Error('нужны колонки «артикул» и «сумма»');
+      const prods = store.all('SELECT p.id, p.sku, p.name, GROUP_CONCAT(li.external_id) AS ext FROM products p LEFT JOIN listings li ON li.product_id = p.id GROUP BY p.id');
+      const list = store.allocations(); let ok = 0, nosales = 0; const miss = [];
+      for (const l of lines.slice(1)) {
+        const c = l.split(sep), key = String(c[ik] ?? '').trim(), amount = Number(String(c[ia] ?? '').replace(/\s/g, '').replace(',', '.'));
+        const q = key.toLowerCase();
+        const p = prods.find((x) => x.sku?.toLowerCase() === q) ?? prods.find((x) => String(x.ext ?? '').split(',').includes(key)) ?? prods.find((x) => x.name?.toLowerCase() === q);
+        if (!p || !(amount > 0)) { miss.push(key); continue; }
+        const a = { id: `a${Date.now()}${ok}`, type, productIds: [p.id], from, to, amount, basis, cabinetId: store.mpScope ?? null, note: af.files[0].name };
+        if (!store.allocShares(a).length) { nosales++; continue; }
+        list.push(a); ok++;
+      }
+      store.saveAllocations(list); afterDataChange();
+      toast(`Распределено по товарам: ${ok}${nosales ? `; без продаж в периоде: ${nosales}` : ''}${miss.length ? `; не найдено: ${miss.length} (${miss.slice(0, 4).join(', ')})` : ''}`);
+    } catch (err) { toast(`Файл не загружен: ${err.message}`); }
+    af.value = '';
+    return;
+  }
   const cf = e.target.closest?.('input[data-costfile]');
   if (cf?.files?.[0]) {
     try {
@@ -480,7 +524,7 @@ async function onWbFile(e) {
     if (!Array.isArray(rows)) throw new Error('в файле нет списка продаж');
     const today = new Date().toISOString().slice(0, 10);
     const imp = importWbSales(store, rows, { cabinetId: cab, marketplaceName: mpName('WB', cab), today });
-    store.refreshStartLots();
+    store.refreshStartLots(); store.applyAllocations();
     persist();
     state.cabinet = String(cab); localStorage.setItem(KEY_CAB, state.cabinet); applyCabinet();
     state.preset = 'all'; state.tab = 'overview';
@@ -615,7 +659,7 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
     let sum = '';
     if (r.ok) {
       const imp = importWbSales(store, r.items, { cabinetId: c.cabinetId, marketplaceName: mpName('WB', c.cabinetId), today });
-      store.refreshStartLots();
+      store.refreshStartLots(); store.applyAllocations();
       persist();
       sum = `получено строк ${imp.received}: новых продаж ${imp.sales}, обновлено ${imp.updated}, без изменений ${imp.unchanged}, возвратов ${imp.returns}, заявок на возврат ${imp.requests}, создано товаров ${imp.products}, пропущено ${imp.skipped}, возврат без продажи в периоде ${imp.unmapped}`;
       L.results.sales = { ok: true, status: r.status, summary: sum, raw: raw(r.items.slice(0, 2)) };

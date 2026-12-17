@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newStore, ALL } from './helpers.js';
 import { totals } from '../docs/js/db.js';
@@ -56,3 +56,41 @@ test('стартовая себестоимость: итог = закупка +
   assert.equal(s.shortages().length, 0);
   assert.equal(totals(s.report(...ALL)).cogs, 1110, '3 шт. по 370');
 });
+
+test('реклама и логистика распределяются на продажи выбранных товаров и снимаются при удалении', async () => {
+  const s = await newStore();
+  const cab = s.addCabinet('Р');
+  importWbSales(s, [row({ saleID: 'S1', srid: 'a1', priceWithDisc: 1000, forPay: 800 }), row({ saleID: 'S2', srid: 'a2', priceWithDisc: 3000, forPay: 2400 }),
+    row({ saleID: 'S3', srid: 'a3', nmId: 222, supplierArticle: 'ART-2', priceWithDisc: 500, forPay: 400 })], { cabinetId: cab, marketplaceName: 'WB · Р', today: '2026-12-17' });
+  s.mpScope = cab;
+  const [p1] = s.costRows().filter((r) => r.sku === 'ART-1').map((r) => r.product_id);
+  const a = { id: 'x1', type: 'ads', productIds: [p1], from: '2026-11-01', to: '2026-11-30', amount: 400, basis: 'revenue', cabinetId: cab };
+  s.saveAllocations([a]);
+  let t = totals(s.report(...ALL));
+  assert.equal(t.ads, 400, 'вся сумма легла на продажи ART-1, ART-2 не затронут');
+  const rows = s.report(...ALL);
+  assert.equal(rows.find((r) => r.product === rows[0].product && r.ads === 100) !== undefined || rows.some((r) => r.ads === 400), true);
+  s.saveAllocations([{ ...a, id: 'x2', type: 'logistics', amount: 90, basis: 'units' }]);
+  t = totals(s.report(...ALL));
+  assert.equal(t.ads, 0, 'реклама снята, когда распределения нет');
+  assert.equal(t.logistics, 90);
+  s.saveAllocations([]);
+  assert.equal(totals(s.report(...ALL)).logistics, 0);
+});
+
+test('распределение добавляется к данным площадки, а не затирает их, и снимается без потерь', async () => {
+  const s = await newStore();
+  const cab = s.addCabinet('Б');
+  importWbSales(s, [row({ saleID: 'S1', srid: 'a1' })], { cabinetId: cab, marketplaceName: 'WB · Б', today: '2026-12-17' });
+  s.mpScope = cab;
+  const sale = s.one('SELECT s.id, s.product_id FROM sales s JOIN marketplaces m ON m.id = s.marketplace_id WHERE m.cabinet_id = :c', { c: cab });
+  s.setFees(sale.id, { commission: 200, logistics: 0, ads: 50 });
+  const a = { id: 'y1', type: 'ads', productIds: [sale.product_id], from: '2026-11-01', to: '2026-11-30', amount: 100, basis: 'units', cabinetId: cab };
+  s.saveAllocations([a]);
+  assert.equal(totals(s.report(...ALL)).ads, 150, '50 от площадки + 100 распределённых');
+  s.applyAllocations();
+  assert.equal(totals(s.report(...ALL)).ads, 150, 'повторный пересчёт не копит сумму');
+  s.saveAllocations([]);
+  assert.equal(totals(s.report(...ALL)).ads, 50, 'после удаления вернулось значение площадки');
+});
+
