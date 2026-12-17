@@ -37,6 +37,7 @@ async function call(token, host, path, { method = 'GET', query = null, body = nu
       headers: { ...(headers ?? { Authorization: token }), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
+    lastRetry = 0;
     if (res.status === 429) lastRetry = Number(res.headers.get('X-Ratelimit-Retry') || res.headers.get('Retry-After') || 0) || 0;
     const text = await res.text();
     let data = text;
