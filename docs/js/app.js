@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-17.6';
+const BUILD = '2026-12-17.7';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -47,6 +47,7 @@ const chat = { history: [], log: [], busy: false };
 setInterval(() => { if (store) autoSyncAll(); }, AUTO_EVERY_MS);
 
 async function boot() {
+  try { const v = localStorage.getItem('expim-wb-tariffs'); if (v && v.length > 100000) localStorage.removeItem('expim-wb-tariffs'); } catch { /* пусто */ }
   const [schema, report, stock] = await Promise.all(['schema', 'report', 'stock'].map((n) =>
     fetch(`sql/${n}.sql`).then((r) => { if (!r.ok) throw new Error(`sql/${n}.sql: ${r.status}`); return r.text(); })));
   SQLMOD = await window.initSqlJs({ locateFile: () => 'vendor/sql-wasm.wasm' });
@@ -86,7 +87,14 @@ async function loadDataset() {
 }
 
 function persist() {
-  try { localStorage.setItem(dbKey(state.dataset), bytesToB64(store.export())); } catch { /* квота: работаем без сохранения */ }
+  let data;
+  try { data = bytesToB64(store.export()); } catch { return; }
+  try { localStorage.setItem(dbKey(state.dataset), data); return; } catch { /* нет места: освободим */ }
+  // Демо-наборы пересоздаются сами, поэтому сначала убираем их и кэш тарифов, ваши данные не трогаем.
+  try { localStorage.removeItem('expim-wb-tariffs'); } catch { /* пусто */ }
+  for (const ds of ['year', 'task']) if (ds !== state.dataset) { try { localStorage.removeItem(dbKey(ds)); } catch { /* пусто */ } }
+  try { localStorage.setItem(dbKey(state.dataset), data); }
+  catch { if (!persist.warned) { persist.warned = true; toast('В браузере не хватает места: изменения не сохранятся после закрытия страницы.'); } }
 }
 function bytesToB64(bytes) {
   let s = '';
@@ -423,7 +431,16 @@ function decideReturn(id, decision) {
   toast(decision === 'approved' ? 'Возврат одобрен и учтён (выручка и остатки пересчитаны)' : 'В возврате отказано, учёт не менялся');
 }
 
-function saveConns() { localStorage.setItem(KEY_CONNS, JSON.stringify(state.conns.map(({ syncing, ...c }) => c))); }
+// Освободить место в браузере: кэш тарифов и демо-наборы (они пересоздаются сами).
+function freeSpace() {
+  for (const k of ['expim-wb-tariffs', dbKey('year'), dbKey('task')]) { if (k.endsWith(state.dataset)) continue; try { localStorage.removeItem(k); } catch { /* пусто */ } }
+}
+function saveConns() {
+  const json = JSON.stringify(state.conns.map(({ syncing, ...c }) => c));
+  try { localStorage.setItem(KEY_CONNS, json); return; } catch { /* нет места */ }
+  freeSpace();
+  try { localStorage.setItem(KEY_CONNS, json); } catch { toast('В браузере не хватает места: подключения не сохранятся после закрытия страницы.'); }
+}
 
 // Понятное описание ошибки площадки: статус, текст от WB и подсказка по правам.
 function errText(r) {
@@ -450,13 +467,19 @@ async function connRun(id, what, { quiet = false, part = null } = {}) {
     // Тарифы меняются редко: кэш на сутки, при лимите WB берём устаревший кэш.
     let t = null, k = null;
     if (!part || part === 'tariffs') {
+      // Справочник WB огромный, поэтому в браузере храним только предметы наших карточек.
+      const need = new Set((L.cards ?? []).map((x) => x.subjectName).filter(Boolean));
       let cache = null;
       try { cache = JSON.parse(localStorage.getItem('expim-wb-tariffs') || 'null'); } catch { /* пусто */ }
-      if (cache && Date.now() - cache.at < 24 * 3600 * 1000) t = { ok: true, status: 200, items: cache.items, cached: true };
+      const have = new Set((cache?.items ?? []).map((x) => x.subjectName));
+      const fresh = cache && Date.now() - cache.at < 24 * 3600 * 1000 && [...need].every((s) => have.has(s));
+      if (fresh) t = { ok: true, status: 200, items: cache.items, cached: true };
       else {
         t = await live.wbTariffs(c.token);
-        if (t.ok) localStorage.setItem('expim-wb-tariffs', JSON.stringify({ at: Date.now(), items: t.items }));
-        else if (cache && t.status === 429) t = { ok: true, status: 200, items: cache.items, cached: true };
+        if (t.ok && need.size) {
+          try { localStorage.setItem('expim-wb-tariffs', JSON.stringify({ at: Date.now(), items: t.items.filter((x) => need.has(x.subjectName)) })); }
+          catch { try { localStorage.removeItem('expim-wb-tariffs'); } catch { /* нет места: работаем без кэша */ } }
+        } else if (!t.ok && cache && t.status === 429) t = { ok: true, status: 200, items: cache.items, cached: true };
       }
       L.tariffs = t.ok ? t.items : L.tariffs;
       L.results.tariffs = { ok: t.ok, status: t.status, error: t.error, summary: t.ok ? `тарифов по предметам: ${t.items.length}${t.cached ? ' (из кэша)' : ''}` : errText(t), raw: raw(t.ok ? t.items.slice(0, 3) : t.data ?? t.error) };
