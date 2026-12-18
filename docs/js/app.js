@@ -14,10 +14,11 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.11';
+const BUILD = '2026-12-18.12';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
+const STEP_GAP_MS = 10000; // пауза между отчётами WB при общей загрузке
 const KEY_CONNS = 'expim-connections';
 const dbKey = (ds) => `expim-analytics-db-v5-${ds}`;
 const $ = (s) => document.querySelector(s);
@@ -280,6 +281,7 @@ async function act(btn) {
         c.steps ||= {};
         const s = (c.steps[t] ||= { tries: 0, nextAt: 0, rateUntil: 0 });
         if (s.rateUntil > Date.now()) { out.push({ name: NAME[t], ok: false, text: `пауза после лимита WB до ${new Date(s.rateUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}: запрос не отправлялся, чтобы не продлевать ограничение` }); continue; }
+        if (out.length) await new Promise((res) => setTimeout(res, STEP_GAP_MS));
         await connRun(c.id, t, { quiet: true, period: { from, to } });
         let r = state.live?.results?.[t];
         // Короткий лимит (до 2 минут, как у отчёта о реализации): ждём, сколько просит WB, и повторяем один раз.
@@ -883,6 +885,7 @@ async function syncConnection(id, { silent = false, force = false } = {}) {
     for (const step of steps) {
       const s = (c.steps[step.name] ||= { tries: 0, nextAt: 0, rateUntil: 0 });
       if (s.rateUntil > Date.now() || (!force && s.nextAt > Date.now())) continue;
+      if (ran > 0) await new Promise((res) => setTimeout(res, STEP_GAP_MS)); // пауза между разными отчётами: WB считает лимиты по кабинету
       ran++;
       await connRun(id, step.run, { quiet: true, part: step.part ?? null });
       const L = state.live?.connId === id ? state.live : null;
@@ -1009,6 +1012,7 @@ boot().catch((e) => {
   $('#app').innerHTML = `<p class="pad neg">Не удалось запустить: ${esc(e.message)}. Откройте страницу через сервер (npm start), а не как файл.</p>`;
   console.error(e);
 });
+
 
 
 
