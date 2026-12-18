@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.10';
+const BUILD = '2026-12-18.11';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -281,8 +281,16 @@ async function act(btn) {
         const s = (c.steps[t] ||= { tries: 0, nextAt: 0, rateUntil: 0 });
         if (s.rateUntil > Date.now()) { out.push({ name: NAME[t], ok: false, text: `пауза после лимита WB до ${new Date(s.rateUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}: запрос не отправлялся, чтобы не продлевать ограничение` }); continue; }
         await connRun(c.id, t, { quiet: true, period: { from, to } });
-        const r = state.live?.results?.[t];
-        if (r?.status === 429) { s.tries++; s.rateUntil = s.nextAt = Date.now() + (t === 'sales' ? 15 : 5) * 60e3 * Math.min(s.tries, 4); }
+        let r = state.live?.results?.[t];
+        // Короткий лимит (до 2 минут, как у отчёта о реализации): ждём, сколько просит WB, и повторяем один раз.
+        let told = live.lastRetryAfter();
+        if (r?.status === 429 && told > 0 && told <= 120) {
+          state.expLog = { at: new Date().toLocaleTimeString('ru-RU'), lines: [...out, { name: NAME[t], ok: false, text: `WB просит подождать ${told} с, жду и повторяю…` }], busy: true }; render();
+          await new Promise((res) => setTimeout(res, (told + 3) * 1000));
+          await connRun(c.id, t, { quiet: true, period: { from, to } });
+          r = state.live?.results?.[t]; told = live.lastRetryAfter();
+        }
+        if (r?.status === 429) { s.tries++; const wait = told > 0 ? (told + 10) * 1000 : (t === 'sales' ? 15 : 5) * 60e3 * Math.min(s.tries, 4); s.rateUntil = s.nextAt = Date.now() + wait; }
         else if (r?.ok) { s.tries = 0; s.rateUntil = 0; }
         out.push({ name: NAME[t], ok: !!r?.ok, text: r ? (r.ok ? r.summary : `${r.status === 429 ? 'WB ограничил частоту запросов (429). Повторите позже.' : r.summary}`) : 'нет ответа' });
         if (t === 'sales' && r?.ok) { store.refreshStartLots(); store.applyAllocations(); }
@@ -1001,6 +1009,7 @@ boot().catch((e) => {
   $('#app').innerHTML = `<p class="pad neg">Не удалось запустить: ${esc(e.message)}. Откройте страницу через сервер (npm start), а не как файл.</p>`;
   console.error(e);
 });
+
 
 
 
