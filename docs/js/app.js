@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.12';
+const BUILD = '2026-12-18.13';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -1012,6 +1012,7 @@ boot().catch((e) => {
   $('#app').innerHTML = `<p class="pad neg">Не удалось запустить: ${esc(e.message)}. Откройте страницу через сервер (npm start), а не как файл.</p>`;
   console.error(e);
 });
+
 
 
 

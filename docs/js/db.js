@@ -496,7 +496,8 @@ export class Store {
   }
   listingsInfo() {
     return this.all(`SELECT l.id, l.product_id, p.sku, p.name AS product, m.id AS marketplace_id, m.cabinet_id, m.code, m.name AS marketplace,
-                            l.external_id, l.commission_pct, l.price, l.synced_at
+                            l.external_id, l.commission_pct, l.price, l.synced_at,
+                            (SELECT s.unit_price FROM sales s WHERE s.product_id = l.product_id AND s.marketplace_id = l.marketplace_id ORDER BY s.date DESC, s.id DESC LIMIT 1) AS sale_price
                        FROM listings l JOIN products p ON p.id = l.product_id JOIN marketplaces m ON m.id = l.marketplace_id
                       ORDER BY p.name, m.name`);
   }
@@ -549,3 +550,4 @@ export function totals(rows) {
   for (const r of rows) for (const k of Object.keys(t)) t[k] += r[k];
   return withProfit(t);
 }
+

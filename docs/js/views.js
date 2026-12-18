@@ -296,7 +296,7 @@ export function products(ctx) {
     const tariff = l.commission_pct ?? null;
     const gap = fact !== null && tariff !== null ? (fact - tariff) * 100 : null;
     return [`<b>${esc(l.product)}</b><br><small class="muted">${esc(l.sku)}</small>`, esc(l.marketplace), esc(l.external_id),
-      l.price ? money(l.price) : '—', tariff !== null ? pct(tariff) : '—', fact !== null ? pct(fact) : '—',
+      l.price ? money(l.price) : l.sale_price != null ? `<span title="Цены в каталоге нет: показана цена последней продажи">${money(l.sale_price)}<br><small class="muted">по продаже</small></span>` : '—', tariff !== null ? pct(tariff) : '—', fact !== null ? pct(fact) : '—',
       gap === null ? '—' : `<span class="${Math.abs(gap) > 1 ? 'neg' : 'pos'}">${gap > 0 ? '+' : ''}${gap.toFixed(1).replace('.', ',')} п.п.</span>`,
       b ? num(b.units) : '0', b ? `<span class="${signCls(b.profit)}">${money(b.profit)}</span>` : '—', pct(b && b.revenue ? b.profit / b.revenue : null),
       money(lastCost.get(l.product_id) ?? 0), num(stockBy.get(l.product_id) ?? 0)];
@@ -334,7 +334,7 @@ export function products(ctx) {
   return `
     ${costCard}${allocCard(store, state, crows)}
     <div class="card-head"><div><h2 style="margin:0">Товары и тарифы</h2>
-      <p class="muted" style="margin:4px 0 0">Список товаров из учёта с ценами и комиссиями площадок. «Комиссия по тарифу» приходит из API каталога, «факт» считается по реальным расходам за 90 дней: расхождение показывает, что площадка берёт не то, что заявлено.</p></div>
+      <p class="muted" style="margin:4px 0 0">Список товаров из учёта с ценами и комиссиями площадок. «Комиссия по тарифу» приходит из API каталога, «факт» считается по реальным расходам за 90 дней: расхождение показывает, что площадка берёт не то, что заявлено. Цена берётся из каталога; если каталога нет (тестовые данные), показывается цена последней продажи.</p></div>
       <div class="actions"><button data-act="sync-catalog">${store.mpScope && store.mpScope !== 1 ? 'Подтянуть товары из API кабинета' : 'Подтянуть каталог и тарифы из API'}</button></div></div>
     <section class="card">${rows.length ? '' : `<p class="muted">${store.mpScope && store.mpScope !== 1 ? 'В этом кабинете пока нет товаров. Добавьте токен на вкладке «API» и нажмите «Подтянуть товары из API кабинета».' : 'Товаров пока нет.'}</p>`}${table(['Товар', 'Площадка', 'ID на площадке', 'Цена', 'Комиссия по тарифу', 'Комиссия факт (90 дн.)', 'Расхождение', 'Продано за 30 дн.', 'Прибыль за 30 дн.', 'Маржа', 'Последняя закупка', 'Остаток (склад)'], rows)}
       <p class="muted">${state.dataset === 'year' ? 'В демо тарифы и цены генерируются имитацией API, это не актуальные комиссии WB и Ozon. ' : ''}Подключите боевой кабинет на вкладке «API», чтобы подтянуть настоящие карточки и тарифы WB.</p></section>
@@ -711,4 +711,5 @@ export function ai(ctx) {
 }
 
 export { PRESETS, COMPARE };
+
 
