@@ -14,7 +14,7 @@ import { esc, money, day, signCls, md } from './format.js';
 import * as V from './views.js';
 
 const KEY_AI = 'expim-anthropic-key';
-const BUILD = '2026-12-18.9';
+const BUILD = '2026-12-18.10';
 const KEY_DATASET = 'expim-dataset';
 const KEY_CAB = 'expim-cabinet';
 const AUTO_EVERY_MS = 15 * 60 * 1000;
@@ -711,7 +711,7 @@ async function connRun(id, what, { quiet = false, part = null, period = null } =
     const to = period?.to ?? today, from = period?.from ?? addDays(today, -days + 1);
     const span = Math.round((new Date(to) - new Date(from)) / 864e5) + 1;
     const need = what === 'ads' ? 'Продвижение' : 'Статистика';
-    const fail = (r) => { L.results[what] = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? ` Нужна категория токена «${need}».` : ''), raw: raw(r.data ?? r.error) }; };
+    const fail = (r) => { L.results[what] = { ok: false, status: r.status, error: r.error, summary: errText(r) + (r.status === 401 || r.status === 403 ? (what === 'logistics' ? ' Новый отчёт о реализации WB принимает только токен типа «Персональный» или «Сервисный» (обычный «Базовый» не подходит) с категорией «Финансы»: создайте такой токен в личном кабинете WB.' : ` Нужна категория токена «${need}».`) : ''), raw: raw(r.data ?? r.error) }; };
     let byNm = {}, rows = 0, sample = '', shape = '', campTotal = 0;
     if (what === 'logistics') {
       const r = await live.wbRealization(c.token, { dateFrom: from, dateTo: to });
@@ -1001,5 +1001,7 @@ boot().catch((e) => {
   $('#app').innerHTML = `<p class="pad neg">Не удалось запустить: ${esc(e.message)}. Откройте страницу через сервер (npm start), а не как файл.</p>`;
   console.error(e);
 });
+
+
 
 

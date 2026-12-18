@@ -6,8 +6,8 @@ const resp = (data, status = 200) => async () => ({ ok: status < 400, status, he
 
 test('отчёт о реализации (finance-api): POST, camelCase, деньги строками, логистика по nmId', async () => {
   const rows = [
-    { rrdId: 1, nmId: 111, deliveryRub: '50.5', supplierOperName: 'Логистика' }, { rrdId: 2, nmId: 111, deliveryRub: '30', supplierOperName: 'Логистика' },
-    { rrdId: 3, nmId: 222, deliveryRub: '70' }, { rrdId: 4, nmId: 111, deliveryRub: '0', supplierOperName: 'Продажа' }, { deliveryRub: '99' },
+    { rrdId: 1, nmId: 111, deliveryService: '50.5', supplierOperName: 'Логистика' }, { rrdId: 2, nmId: 111, deliveryService: '30', supplierOperName: 'Логистика' },
+    { rrdId: 3, nmId: 222, deliveryService: '70' }, { rrdId: 4, nmId: 111, deliveryService: '0', supplierOperName: 'Продажа' }, { deliveryService: '99' },
   ];
   let seen = null;
   const spy = async (url, opts) => { seen = { url: String(url), method: opts.method, body: JSON.parse(opts.body) }; return resp(rows)(); };
@@ -16,7 +16,7 @@ test('отчёт о реализации (finance-api): POST, camelCase, ден�
   assert.equal(seen.method, 'POST'); assert.match(seen.url, /finance-api\.wildberries\.ru\/api\/finance\/v1\/sales-reports\/detailed$/);
   assert.equal(seen.body.dateFrom, '2026-09-01'); assert.equal(seen.body.rrdId, 0);
   assert.deepEqual(r.logByNm, { 111: 80.5, 222: 70 });
-  assert.equal(r.logKey, 'deliveryRub');
+  assert.equal(r.logKey, 'deliveryService');
   const alt = await live.wbRealization('t', { dateFrom: 'a', dateTo: 'b', fetchImpl: resp([{ nmId: 5, deliveryAmount: '12,5' }]) });
   assert.deepEqual(alt.logByNm, { 5: 12.5 }, 'запасное имя поля и запятая как разделитель');
   const empty = await live.wbRealization('t', { dateFrom: 'a', dateTo: 'b', fetchImpl: resp('') });
@@ -53,3 +53,4 @@ test('реклама: при отключении старого метода с
   const c = await live.wbAdCampaigns('t', { fetchImpl: f });
   assert.deepEqual(c.ids, [5, 6]);
 });
+

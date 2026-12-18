@@ -1,4 +1,4 @@
-// Боевой режим Wildberries: ТОЛЬКО ЧТЕНИЕ. Запросы идут из браузера напрямую на домены WB
+﻿// Боевой режим Wildberries: ТОЛЬКО ЧТЕНИЕ. Запросы идут из браузера напрямую на домены WB
 // (WB и Ozon разрешают такие запросы по CORS, это проверено). Токен вводит сам пользователь,
 // хранится он только в localStorage этого браузера. Записывающих методов (ответ на отзыв,
 // решение по заявке на возврат) здесь нет намеренно: на боевом сервере их вызывает сервис.
@@ -107,13 +107,14 @@ export async function wbSales(token, { dateFrom, fetchImpl } = {}) {
 
 // Отчёт о реализации. Старый метод statistics-api (v5) WB отключил (ответ 404), теперь это
 // POST finance-api /api/finance/v1/sales-reports/detailed: поля в camelCase, деньги строками, лимит 1 запрос в минуту.
-// Название поля с логистикой в источнике не подтверждено, поэтому ищем его среди вероятных (deliveryRub и похожие)
+// Рубли логистики в новом отчёте лежат в поле deliveryService (бывшее delivery_rub; deliveryAmount это количество доставок, не рубли).
+// Остальные названия оставлены на случай изменений
 // и в диагностику выводим список реальных полей.
 const money = (v) => Number(String(v ?? '').replace(/\s/g, '').replace(',', '.')) || 0;
 export const logisticsKey = (row) => {
   if (!row) return null;
   const keys = Object.keys(row);
-  return ['deliveryRub', 'delivery_rub', 'deliveryAmount', 'logisticsAmount'].find((k) => k in row)
+  return ['deliveryService', 'deliveryRub', 'delivery_rub', 'logisticsAmount'].find((k) => k in row)
     ?? keys.find((k) => /deliv.*(rub|sum|cost|amount)|logist.*(rub|sum|cost|amount)/i.test(k) && !/count|qty|method|date|dt|id$/i.test(k)) ?? null;
 };
 export async function wbRealization(token, { dateFrom, dateTo, fetchImpl } = {}) {
@@ -189,3 +190,4 @@ export function ozonProducts(clientId, apiKey, { maxItems = 500, fetchImpl } = {
     return { ...last, items };
   })();
 }
+
